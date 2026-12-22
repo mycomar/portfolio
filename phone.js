@@ -108,7 +108,7 @@ window.PT_API = (() => {
   }
   const saveSent = () => { store.set(SENT, JSON.stringify(sent)); showSentChanges(); };
   let last = null;
-  async function send(change, label) {
+  async function send(change, label, stay) {
     // The same change again after a lost connection keeps its id, so it can't be made twice
     const same = JSON.stringify(change), id = last && last.same === same ? last.id : crypto.randomUUID();
     last = { same, id };
@@ -126,18 +126,33 @@ window.PT_API = (() => {
     last = null;
     sent.push({ id, number: issue.number, label, at: Date.now(), prices: change.op === 'refresh' });
     saveSent();
-    window.scrollTo(0, 0);        // the note is at the top of the page
+    if (!stay) window.scrollTo(0, 0);        // the note is at the top of the page
     watch();
   }
-  // The refresh button also starts the updater on GitHub, which doesn't always run on time by itself.
+  // Opening the app and the refresh button also start the updater on GitHub, which doesn't always run on time by itself.
   // Returns false when there is no need: the prices are recent, or this phone has no token.
-  async function askForPrices() {
-    if (sent.some(s => s.prices && Date.now() - s.at < 3e5)) return true;       // already on its way
+  let asking = null;
+  function askForPrices(opening) {
+    return asking || (asking = ask(opening).finally(() => { asking = null; }));
+  }
+  async function ask(opening) {
+    if (sent.some(s => Date.now() - s.at < 3e5)) return true;       // already on its way: every change brings new prices too
     if (!pass || Date.now() / 1000 - snap.generated_at < 600) return false;
-    try { await send({ op: 'refresh' }, 'New prices'); }
-    catch (e) { toast(e.status ? e.message : 'No connection, so new prices couldn’t be asked for.'); }
+    if (opening && !tradedSince(snap.generated_at * 1000)) return false;
+    try { await send({ op: 'refresh' }, 'New prices', opening); }
+    catch (e) { if (!opening || !pass) toast(e.status ? e.message : 'No connection, so new prices couldn’t be asked for.'); }
     return true;
   }
+  // Was Borsa Istanbul or the US market open at some point since then? Weekdays 6:50 to 21:20 UTC covers both, summer and winter.
+  function tradedSince(t) {
+    const now = Date.now();
+    for (let x = Math.max(t, now - 4 * 864e5); ; x = Math.min(x + 6e5, now)) {
+      const d = new Date(x), m = d.getUTCHours() * 60 + d.getUTCMinutes();
+      if (d.getUTCDay() % 6 && m >= 410 && m <= 1280) return true;
+      if (x >= now) return false;
+    }
+  }
+  async function opened() { if (snap && !note && !document.hidden) await askForPrices(true); }
   // Takes off the list what the newest file already includes
   function settle() {
     const known = new Map((snap.changes || []).map(c => [c.id, c])), merged = new Set(snap.merged || []);
@@ -272,8 +287,8 @@ window.PT_API = (() => {
     if (saved) {
       try { snap = await decrypt(toBytes(saved), key); unlock(); } catch { store.del(BLOB); }
     }
-    if (snap) { await bring(); return; }
-    try { await update(); unlock(); }
+    if (snap) { await bring(); await opened(); return; }
+    try { await update(); unlock(); await opened(); }
     catch (e) { lock(e.message); if ($id('lockKey')) $id('lockKey').value = e instanceof WrongKey ? '' : key; }
   }
 
@@ -408,7 +423,7 @@ window.PT_API = (() => {
 
   document.addEventListener('DOMContentLoaded', () => {
     start();
-    document.addEventListener('visibilitychange', check);
+    document.addEventListener('visibilitychange', async () => { await check(); await opened(); });
     setInterval(check, 60000);
     const card = document.createElement('div');
     card.className = 'card phone-info';

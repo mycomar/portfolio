@@ -1,0 +1,57 @@
+name: Update prices
+
+# Times are UTC. Weekdays: every 20 minutes while Borsa Istanbul or the US market is open. Otherwise every 3 hours.
+on:
+  schedule:
+    - cron: '7,27,47 6-21 * * 1-5'
+    - cron: '37 */3 * * *'
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['engine/**', '.github/workflows/prices.yml']
+
+permissions:
+  contents: write
+
+concurrency:
+  group: prices
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Prepare
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --quiet cryptography==44.0.0
+          mkdir -p "$RUNNER_TEMP/prev"
+          if git fetch --quiet --depth 1 origin data 2>/dev/null; then
+            git show FETCH_HEAD:state.bin > "$RUNNER_TEMP/prev/state.bin" || true
+          fi
+
+      - name: Work out the portfolio
+        env:
+          PORTFOLIO: ${{ secrets.PORTFOLIO }}
+        run: '"$RUNNER_TEMP/venv/bin/python" engine/update.py "$RUNNER_TEMP/out" "$RUNNER_TEMP/prev"'
+
+      # One commit that is replaced every time, so old versions don't pile up.
+      - name: Publish the encrypted file
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd "$RUNNER_TEMP/out" 2>/dev/null || exit 0
+          git init --quiet -b data
+          git add data.bin state.bin
+          git -c user.name="Price updater" -c user.email="actions@users.noreply.github.com" commit --quiet -m "Update"
+          git push --quiet --force "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" data
+
+      # GitHub switches scheduled jobs off after 60 days without a commit.
+      - name: Keep the schedule alive
+        run: |
+          if [ $(( $(date +%s) - $(git log -1 --format=%ct) )) -gt 3888000 ]; then
+            git -c user.name="Price updater" -c user.email="actions@users.noreply.github.com" commit --quiet --allow-empty -m "Keep the price updater running"
+            git push --quiet
+          fi

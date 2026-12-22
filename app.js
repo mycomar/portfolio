@@ -12,7 +12,7 @@ const debounce = (fn, ms) => { let t; return (...a) => { clearTimeout(t); t = se
 const todayISO = () => { const d = new Date(); return new Date(d - d.getTimezoneOffset() * 6e4).toISOString().slice(0, 10); };
 const icon = (id, cls = 'i') => `<svg class="${cls}"><use href="#i-${id}"/></svg>`;
 
-const PHONE = !!window.PT_API;   // the iPhone version: same screens, read-only, fed by phone/phone.js
+const PHONE = !!window.PT_API;   // the iPhone version: same screens, fed by phone/phone.js
 async function api(path, opts = {}) {
   if (PHONE) return window.PT_API(path, opts);
   const res = await fetch(path, {
@@ -71,6 +71,14 @@ function pct(v, { sign = true, dp = 2 } = {}) {
 const tone = v => (v > 1e-9 ? 'up' : v < -1e-9 ? 'down' : '');
 const num = (v, dp = 4) => new Intl.NumberFormat('en-US', { maximumFractionDigits: dp }).format(v);
 const qty = v => (state.blind ? '••' : num(v));
+const plain = (v, dp = 8) => String(+(+v).toFixed(dp));   // for form fields: "1,234" would be read back as 1.234
+function toNum(v) {   // reads a typed number by the same rules as parse_num in edits.py; null when empty
+  let s = String(v ?? '').trim().replace(/[ $₺]|TL/g, '');
+  if (!s) return null;
+  if (s.includes(',') && s.includes('.')) s = s.lastIndexOf(',') > s.lastIndexOf('.') ? s.replace(/\./g, '').replace(/,/g, '.') : s.replace(/,/g, '');
+  else s = s.replace(/,/g, '.');
+  return /^-?(\d+\.?\d*|\.\d+)$/.test(s) ? +s : NaN;
+}
 function parseISO(d) { const [y, m, dd] = d.split('-').map(Number); return new Date(y, m - 1, dd); }
 const fmtDate = d => parseISO(d).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
 const shortSym = s => (s || '').replace(/\.IS$/, '');
@@ -156,7 +164,7 @@ async function refreshAll({ refresh = false } = {}) {
     if (state.account && !MARKETS[state.account] && !accounts().some(a => String(a.id) === String(state.account))) state.account = '';
     prefs.set('scope', state.account);
     renderControls();
-    const warns = [...(state.data.warnings || [])];
+    const warns = [...(state.data.warnings || []), ...phoneProblems];
     if (state.view === 'watchlist') {
       state.watch = await api('/api/watchlist');
       warns.push(...(state.watch.warnings || []));
@@ -279,6 +287,9 @@ function showView(v) {
   refreshAll();
 }
 
+// On the phone, changes need a one-time setup first (phone/phone.js)
+const whenAllowed = fn => (PHONE ? window.PT_API.allow(fn) : fn());
+
 document.addEventListener('click', e => {
   const go = e.target.closest('[data-go]');
   if (go) { closeModal(); showView(go.dataset.go); return; }
@@ -286,7 +297,8 @@ document.addEventListener('click', e => {
   if (!b) return;
   const a = b.dataset.action;
   if (a === 'add-txn') txnForm(null, { symbol: b.dataset.symbol, account_id: b.dataset.account });
-  if (a === 'add-holdings') holdingsForm(b.dataset.account, b.dataset.symbol);
+  if (a === 'add-holdings') whenAllowed(() => holdingsForm(b.dataset.account, b.dataset.symbol));
+  if (a === 'edit-shares') whenAllowed(() => sharesForm(b.dataset.symbol));
   if (a === 'add-account') accountForm(null);
   if (a === 'phone') phonePanel();
 });
@@ -618,7 +630,8 @@ async function openHolding(symbol) {
     </div>
     <div class="modal-foot">
       ${owned
-        ? `<button class="btn" data-action="add-txn" data-symbol="${esc(d.symbol)}" data-account="${d.transactions[0].account_id}">${icon('plus')}Add transaction</button>`
+        ? `<button class="btn" data-action="add-txn" data-symbol="${esc(d.symbol)}" data-account="${d.transactions[0].account_id}">${icon('plus')}Add transaction</button>
+           ${row && row.shares > 0 ? `<button class="btn" data-action="edit-shares" data-symbol="${esc(d.symbol)}">Edit shares</button>` : ''}`
         : `<button class="link-btn danger" data-unwatch="${esc(d.symbol)}">Remove from watchlist</button><span class="spacer"></span>
            <button class="btn" data-action="add-holdings" data-symbol="${esc(d.symbol)}" data-account="${preferAcct}">${icon('plus')}Add to holdings</button>`}
       <button class="btn primary" data-close>Done</button>
@@ -898,7 +911,7 @@ function renderAccounts() {
     const acct = accounts().find(a => String(a.id) === id);
     if (e.target.closest('[data-edit]')) return accountForm(acct);
     if (e.target.closest('[data-del]')) return deleteAccount(acct);
-    if (e.target.closest('[data-hold]')) return holdingsForm(id);
+    if (e.target.closest('[data-hold]')) return whenAllowed(() => holdingsForm(id));
     state.account = id;
     showView('overview');
   }));
@@ -915,10 +928,42 @@ async function deleteAccount(acct) {
 }
 
 /* ---------- iPhone: hand over the key and the holdings */
+let phoneProblems = [], phonePulled = 0;
 async function checkPhone() {
   if (PHONE) return;
-  try { $('#phoneStale').hidden = !(await api('/api/phone')).changed; } catch { /* not important enough to interrupt */ }
+  try {
+    const p = await api('/api/phone');
+    $('#phoneStale').hidden = !p.changed;
+    await pullFromPhone(p);
+  } catch { /* not important enough to interrupt */ }
 }
+// Changes made on the iPhone wait on GitHub, encrypted with the phone key, until this app takes them over.
+async function pullFromPhone(p) {
+  if (!p.sent_at || Date.now() - phonePulled < 120000) return;
+  phonePulled = Date.now();
+  const res = await fetch(p.changes_url, { headers: { Accept: 'application/vnd.github+json' }, cache: 'no-store' });
+  if (!res.ok) return;
+  const edits = [];
+  for (const i of (await res.json()).sort((a, b) => a.number - b.number)) {
+    const text = String(i.body || '').replace(/\s/g, '');
+    if (!text.startsWith('PTE1.')) continue;
+    try { edits.push(await openSealed(text.slice(5), p.key)); } catch { /* not written with this key */ }
+  }
+  const r = edits.length ? await api('/api/phone/edits', { method: 'POST', body: { edits } }) : { done: [], problems: [] };
+  const problems = r.problems.map(x => `A change from your iPhone couldn’t be added here: ${x}`);
+  const news = r.done.length || String(problems) !== String(phoneProblems);
+  phoneProblems = problems;
+  if (r.done.length) toast(state.blind || r.done.length > 3 ? `Added ${r.done.length} ${r.done.length === 1 ? 'change' : 'changes'} from your iPhone` : `From your iPhone: ${r.done.join(' · ')}`);
+  if (news && !modal.open) refreshAll();
+}
+async function openSealed(b64, key) {
+  const bytes = Uint8Array.from(atob(b64), c => c.charCodeAt(0));
+  const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode('portfolio-phone-1|' + key.replace(/-/g, '')));
+  const aes = await crypto.subtle.importKey('raw', hash, 'AES-GCM', false, ['decrypt']);
+  const raw = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: bytes.slice(0, 12) }, aes, bytes.slice(12));
+  return JSON.parse(await new Response(new Blob([raw]).stream().pipeThrough(new DecompressionStream('gzip'))).text());
+}
+if (!PHONE) window.addEventListener('focus', checkPhone);
 async function phonePanel() {
   let p;
   try { p = await api('/api/phone'); } catch (e) { alert(e.message); return; }
@@ -942,6 +987,7 @@ async function phonePanel() {
           <li>Tap <b>Share</b> (in the menu beside the address), then <b>View More › Add to Home Screen</b>. Open it from there.</li>
           <li>Enter this key, once: <div class="phone-key"><code>${esc(p.key)}</code><button class="btn" data-copy="key">Copy key</button></div></li>
         </ol>
+        <div class="note">You can add stocks and change shares on the phone too. Those changes come back here by themselves when this app is open.</div>
         <div class="note">Your holdings are only published encrypted. Anyone with this key can read them, so don't share it.</div>
       </div>
       <div class="modal-foot"><button class="btn primary" data-close>Done</button></div>`);
@@ -1018,7 +1064,7 @@ function txnForm(t, preset = {}) {
             <div class="suggest-list" id="tSug" hidden></div>
             <div class="hint" id="tSymHint"></div></div>
           <div class="field"><label for="tDate">Date</label><input id="tDate" type="date" required max="${todayISO()}" value="${esc(v.date)}"></div>
-          <div class="field buysell"><label for="tShares">Shares</label><input id="tShares" type="text" inputmode="decimal" value="${v.shares === '' ? '' : num(v.shares, 8)}"></div>
+          <div class="field buysell"><label for="tShares">Shares</label><input id="tShares" type="text" inputmode="decimal" value="${v.shares === '' ? '' : plain(v.shares)}"></div>
           <div class="field buysell"><label for="tPrice">Price per share <span class="ccy"></span></label><input id="tPrice" type="text" inputmode="decimal" value="${v.price === '' ? '' : v.price}">
             <div class="hint" id="tPriceHint"></div></div>
           <div class="field buysell"><label for="tFees">Fees &amp; commission <span class="ccy"></span></label><input id="tFees" type="text" inputmode="decimal" value="${v.fees ? v.fees : ''}" placeholder="0"></div>
@@ -1145,16 +1191,23 @@ function holdingsForm(presetAccount, presetSymbol) {
 
   const tbody = $('#hTable tbody');
   const market = () => accts.find(a => String(a.id) === $('#hAcct').value)?.market;
-  const ccyHint = () => { $('#hTable .ccy').textContent = market() === 'BIST' ? '(₺)' : '($)'; };
+  let held = [];     // what each account already has, to say so instead of silently adding to it
+  api(`/api/portfolio?currency=${state.currency}&account=`).then(d => { held = d.positions.filter(p => p.shares > 0); }).catch(() => {});
+  const ccyHint = () => {
+    const c = market() === 'BIST' ? '₺' : '$';
+    $('#hTable .ccy').textContent = `(${c})`;
+    $$('#hTable .h-px').forEach(i => { i.placeholder = c; });
+  };
 
   function addRow() {
     const tr = document.createElement('tr');
     tr.innerHTML = `
-      <td><input type="text" class="h-sym" placeholder="${market() === 'BIST' ? 'e.g. THYAO' : 'e.g. AAPL'}" spellcheck="false" autocapitalize="characters" aria-label="Stock symbol"><span class="h-status"></span></td>
+      <td><input type="text" class="h-sym" placeholder="${market() === 'BIST' ? 'e.g. THYAO' : 'e.g. AAPL'}" spellcheck="false" autocapitalize="characters" autocorrect="off" aria-label="Stock symbol"><span class="h-status"></span><span class="h-status muted h-sum"></span></td>
       <td><input type="text" class="h-sh" inputmode="decimal" aria-label="Shares"></td>
       <td><input type="text" class="h-px" inputmode="decimal" aria-label="Average cost per share"></td>
       <td><button type="button" class="close-x h-del" aria-label="Remove line" title="Remove line">×</button></td>`;
     tbody.appendChild(tr);
+    ccyHint();
     return tr;
   }
   const rowsEls = () => $$('tr', tbody);
@@ -1168,7 +1221,9 @@ function holdingsForm(presetAccount, presetSymbol) {
     try {
       const q = await api(`/api/quote?symbol=${encodeURIComponent(s)}&account=${$('#hAcct').value}`);
       if (inp.value.trim() !== s) return;
-      st.textContent = `${q.name} · now ${price(q.price, q.currency)}`;
+      const has = held.find(p => String(p.account_id) === $('#hAcct').value && p.symbol === q.symbol);
+      st.textContent = (q.unknown ? 'The stock is checked after you save' : `${q.name} · now ${price(q.price, q.currency)}`) +
+        (has ? `. You already hold ${qty(has.shares)} here; this adds more.` : '');
       st.className = 'h-status muted';
       tr.classList.remove('bad');
     } catch (err) {
@@ -1177,9 +1232,15 @@ function holdingsForm(presetAccount, presetSymbol) {
     }
   }
 
+  // Repeats what was typed, so a misread comma or point is noticed before saving
+  function sumRow(tr) {
+    const n = toNum($('.h-sh', tr).value), p = toNum($('.h-px', tr).value);
+    $('.h-sum', tr).textContent = n > 0 && p > 0 ? `${num(n)} ${n === 1 ? 'share' : 'shares'} · ${money(n * p, market() === 'BIST' ? 'TRY' : 'USD', { always: true })} in total` : '';
+  }
   tbody.addEventListener('input', e => {
     const tr = e.target.closest('tr');
     tr.classList.remove('bad');
+    sumRow(tr);
     if (tr === tbody.lastElementChild && !isBlank(tr)) addRow();   // always keep one empty line at the end
   });
   tbody.addEventListener('change', e => { if (e.target.classList.contains('h-sym')) lookupRow(e.target.closest('tr')); });
@@ -1191,10 +1252,11 @@ function holdingsForm(presetAccount, presetSymbol) {
   $('#hAdd').onclick = () => $('.h-sym', addRow()).focus();
   $('#hAcct').addEventListener('change', () => {
     ccyHint();
+    rowsEls().forEach(sumRow);
     rowsEls().forEach(tr => { $('.h-sym', tr).placeholder = market() === 'BIST' ? 'e.g. THYAO' : 'e.g. AAPL'; if ($('.h-sym', tr).value.trim()) lookupRow(tr); });
   });
 
-  for (let i = 0; i < 4; i++) addRow();
+  for (let i = 0; i < (PHONE ? 1 : 4); i++) addRow();
   ccyHint();
   if (presetSymbol) {
     const tr = rowsEls()[0];
@@ -1223,7 +1285,7 @@ function holdingsForm(presetAccount, presetSymbol) {
         return;
       }
       closeModal();
-      toast(`Added ${r.added} holding${r.added === 1 ? '' : 's'} to ${r.account}`);
+      if (!r.pending) toast(`Added ${r.added} holding${r.added === 1 ? '' : 's'} to ${r.account}`);
       refreshAll();
     } catch (err) {
       $('#hErr').textContent = err.message;
@@ -1231,6 +1293,98 @@ function holdingsForm(presetAccount, presetSymbol) {
       if ($('#hSave')) $('#hSave').disabled = false;
     }
   });
+}
+
+/* ============================================================ change the number of shares */
+async function sharesForm(symbol) {
+  let rows;
+  try { rows = (await api(`/api/portfolio?currency=${state.currency}&account=`)).positions.filter(p => p.symbol === symbol && p.shares > 0); }
+  catch (e) { alert(e.message); return; }
+  if (!rows.length) { toast(`You don’t hold ${shortSym(symbol)} any more`); return; }
+  let r = rows.find(p => String(p.account_id) === String(state.account)) || rows[0], how = 'trade';
+
+  const draw = () => {
+    const c = CCY_SYMBOL[r.currency] || r.currency, shares0 = plain(r.shares), avg0 = plain(r.avg_cost, 4);
+    openModal(`
+      <form id="sForm" autocomplete="off">
+        <div class="modal-head"><div><h2>Edit ${esc(r.display_symbol)}</h2><div class="sub">${esc(r.name)}</div></div>
+          <button type="button" class="close-x" data-close aria-label="Close">×</button></div>
+        <div class="modal-body">
+          <div class="form">
+            <div class="field full"><label for="sAcct">Account</label>${rows.length > 1
+              ? `<select id="sAcct" class="input">${rows.map(p => `<option value="${p.account_id}" ${p === r ? 'selected' : ''}>${esc(p.account)}</option>`).join('')}</select>`
+              : esc(r.account)}</div>
+            <div class="field"><label for="sShares">Shares</label><input id="sShares" type="text" inputmode="decimal" value="${shares0}"></div>
+            <div class="field"><label for="sAvg">Avg cost per share (${esc(c)})</label><input id="sAvg" type="text" inputmode="decimal" value="${avg0}">
+              <div class="hint" id="sAvgHint"></div></div>
+            <div class="field full" id="sHowBox" hidden><label>What changed?</label><div class="seg" id="sHow" role="group" aria-label="What changed"></div>
+              <div class="hint" id="sHowHint"></div></div>
+            <div class="field full" id="sSoldBox" hidden><label for="sSold">Price you sold at (${esc(c)})</label><input id="sSold" type="text" inputmode="decimal" value="${plain(r.price, 4)}">
+              <div class="hint">Filled in with the latest price. Change it to what you got.</div></div>
+            <div class="full total-line" id="sTotal"></div>
+          </div>
+          <div class="form-error" id="sErr" role="alert"></div>
+        </div>
+        <div class="modal-foot"><button type="button" class="btn" data-close>Cancel</button><button class="btn primary" type="submit" id="sSave">Save</button></div>
+      </form>`);
+
+    const read = () => {
+      const n = $('#sShares').value.trim() === shares0 ? r.shares : toNum($('#sShares').value);
+      const same = n != null && Math.abs(n - r.shares) < 1e-7, less = n != null && !same && n < r.shares, more = n > r.shares && !same;
+      const selling = less && how === 'trade';
+      const avg = selling || $('#sAvg').value.trim() === avg0 ? r.avg_cost : toNum($('#sAvg').value);
+      return { n, same, less, more, selling, avg, sold: toNum($('#sSold').value), remove: less && how === 'fix' && n === 0 };
+    };
+    const cash = v => `<b>${money(v, r.currency, { always: true })}</b>`;
+    let typedAvg = avg0;
+    const update = () => {
+      if (!$('#sAvg').disabled) typedAvg = $('#sAvg').value;
+      // A half-typed share count can look like a sale for a moment: that must not lose the average already typed
+      const show = read().selling ? avg0 : typedAvg;
+      if ($('#sAvg').value !== show) $('#sAvg').value = show;
+      const { n, less, more, selling, avg, sold, remove } = read();
+      $('#sHowBox').hidden = !(less || more) || n < 0;
+      seg($('#sHow'), [['trade', less ? (n === 0 ? 'I sold them all' : 'I sold some') : 'I bought more'], ['fix', 'Fix a mistake']], how, v => { how = v; update(); });
+      $('#sHowHint').textContent = remove ? `Deletes ${r.display_symbol} and its transactions from ${r.account}.`
+        : how === 'fix' ? 'Corrects what was entered before. No purchase or sale is recorded.'
+        : less ? 'Records the sale, so the profit you made is kept.' : 'Records the extra shares as bought today.';
+      $('#sSoldBox').hidden = !selling;
+      $('#sAvg').disabled = selling || remove;
+      $('#sAvgHint').textContent = selling ? 'Selling doesn’t change it.' : more && how === 'trade' ? 'Your new average, as your broker shows it now.' : '';
+      $('#sSave').textContent = remove ? `Remove ${r.display_symbol}` : 'Save';
+      let line = '';
+      if (selling && sold > 0) line = `Selling ${num(r.shares - n)} for ${cash((r.shares - n) * sold)}`;
+      else if (more && how === 'trade' && avg > 0) {
+        const paid = (n * avg - r.shares * r.avg_cost) / (n - r.shares);
+        line = paid > 0 ? `${num(n - r.shares)} more at about ${cash(paid)} each. Total cost ${cash(n * avg)}`
+          : 'That average cost is too low for the shares you added. Check it, or choose “Fix a mistake”.';
+      } else if (n > 0 && avg > 0) line = `${num(n)} ${n === 1 ? 'share' : 'shares'}. Total cost ${cash(n * avg)}`;
+      $('#sTotal').innerHTML = line;
+      $('#sErr').textContent = '';
+    };
+    ['#sShares', '#sAvg', '#sSold'].forEach(s => $(s).addEventListener('input', update));
+    if ($('#sAcct')) $('#sAcct').addEventListener('change', e => { r = rows.find(p => String(p.account_id) === e.target.value); how = 'trade'; draw(); });
+    update();
+
+    $('#sForm').addEventListener('submit', async e => {
+      e.preventDefault();
+      const { n, same, selling, avg, sold, remove } = read(), err = $('#sErr');
+      if (n == null || !(n >= 0)) { err.textContent = 'Enter the number of shares.'; return; }
+      if (same && n === 0) { err.textContent = 'Enter the number of shares.'; return; }
+      if (!remove && !(avg > 0)) { err.textContent = 'Enter the average cost per share.'; return; }
+      if (selling && !(sold > 0)) { err.textContent = 'Enter the price you sold at.'; return; }
+      if (same && Math.abs(avg - r.avg_cost) < 1e-9) { closeModal(); return; }
+      if (remove && !confirm(`Remove ${r.display_symbol} and its transactions from ${r.account}? This can't be undone.`)) return;
+      $('#sSave').disabled = true;
+      try {
+        const res = await api('/api/position', { method: 'POST', body: { account_id: r.account_id, symbol, shares: n, price: avg, how: same ? 'fix' : how, sold_at: selling ? sold : null } });
+        closeModal();
+        if (!res.pending) toast(state.blind ? 'Saved' : res.done);
+        refreshAll();
+      } catch (x) { err.textContent = x.message; $('#sSave').disabled = false; }
+    });
+  };
+  draw();
 }
 
 /* ============================================================ start */

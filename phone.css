@@ -1,10 +1,23 @@
-/* iPhone version: a read-only view of the Mac app, sized for a phone and its safe areas */
+/* iPhone version: the Mac app's screens, sized for a phone and its safe areas */
 .phone { -webkit-text-size-adjust: 100%; }
 .phone body { -webkit-tap-highlight-color: transparent; }
 
-/* everything that changes data lives in the Mac app */
-.phone [data-action], .phone .row-actions, .phone .watch-add, .phone [data-unwatch], .phone #view-accounts .toolbar,
-.phone .acct .foot, .phone #groupSeg, .phone a[href="/api/export.csv"] { display: none; }
+/* the phone can add holdings and change shares; everything else that changes data lives in the Mac app */
+.phone [data-action="add-txn"], .phone [data-action="add-account"], .phone [data-action="phone"], .phone .side-foot,
+.phone .row-actions, .phone .watch-add, .phone [data-unwatch], .phone #view-accounts .toolbar,
+.phone .acct .foot :is([data-edit], [data-del]), .phone #groupSeg, .phone a[href="/api/export.csv"] { display: none; }
+
+/* changes on their way, and ones that didn't work */
+.sent { display: flex; align-items: center; gap: 12px; padding: 11px 14px; margin-bottom: 12px; border-radius: 12px; background: var(--accent-wash); font-size: 13px; }
+.sent b, .sent span { display: block; }
+.sent span { color: var(--ink-2); margin-top: 2px; }
+.sent > div { flex: 1; min-width: 0; }
+.sent.bad { background: var(--down-wash); }
+.sent .dot { flex: none; width: 9px; height: 9px; border-radius: 50%; background: var(--accent); animation: sent 1.4s ease-in-out infinite; }
+@keyframes sent { 50% { opacity: .25; } }
+@media (prefers-reduced-motion: reduce) { .sent .dot { animation: none; } }
+#passBox { width: 100%; box-sizing: border-box; margin-top: 8px; -webkit-text-security: disc; }
+#passBox:placeholder-shown { -webkit-text-security: none; }
 /* watchlist: stock, price and the 3-month line; tap a stock for the rest */
 .phone #watchTable :is(th, td):is(:nth-child(3), :nth-child(4), :nth-child(5), :nth-child(7), :nth-child(8)) { display: none; }
 
@@ -13,8 +26,9 @@
 
 @media (max-width: 760px) {
   .phone .page-head { padding: calc(12px + env(safe-area-inset-top)) 16px 10px; gap: 10px; }
-  .phone .page-head > div:first-child { padding-right: 88px; }
-  .phone #blindBtn, .phone #refreshBtn { position: absolute; top: calc(12px + env(safe-area-inset-top)); width: 38px; height: 38px; }
+  .phone .page-head > div:first-child { padding-right: 132px; }
+  .phone #addBtn, .phone #blindBtn, .phone #refreshBtn { position: absolute; top: calc(12px + env(safe-area-inset-top)); width: 38px; height: 38px; }
+  .phone #addBtn { right: 104px; }
   .phone #blindBtn { right: 60px; }
   .phone #refreshBtn { right: 16px; }
   .phone .filters { justify-content: space-between; flex-wrap: nowrap; gap: 6px; }
@@ -45,6 +59,24 @@
   .phone #modalBody table.data :is(th, td):is(:nth-child(2), :nth-child(6), :nth-child(7), :nth-child(8)) { display: none; }   /* account, fees, notes, edit */
   .phone .page-sub .tag { display: none; }      /* the blue eye button already says it */
   .phone #toast { bottom: calc(76px + env(safe-area-inset-bottom)); }
+
+  /* add form: the stock on its own line, the two numbers side by side under it */
+  .phone table.entry :is(thead, .h-del) { display: none; }
+  .phone table.entry tr:not(:only-child) .h-del { display: block; }
+  .phone table.entry, .phone table.entry tbody { display: block; }
+  .phone table.entry tr { position: relative; display: grid; grid-template-columns: 1fr 1fr; gap: 10px 12px; padding: 4px 0 14px; }
+  .phone table.entry tr + tr { border-top: 1px solid var(--border); padding-top: 14px; }
+  .phone table.entry td { display: block; min-width: 0; width: auto; padding: 0; }
+  .phone table.entry td:nth-child(1) { grid-column: 1 / -1; }
+  .phone table.entry td:nth-child(4) { position: absolute; right: -6px; top: 2px; }
+  .phone table.entry td:nth-child(-n+3)::before { display: block; margin-bottom: 5px; font-size: 12.5px; font-weight: 600; color: var(--ink-2); }
+  .phone table.entry td:nth-child(1)::before { content: "Stock"; }
+  .phone table.entry td:nth-child(2)::before { content: "Shares"; }
+  .phone table.entry td:nth-child(3)::before { content: "Avg cost per share"; }
+  .phone table.entry input { width: 100%; box-sizing: border-box; }
+  .phone #hForm .table-wrap { overflow: visible; }
+  .phone .modal-foot { position: sticky; bottom: 0; z-index: 2; padding-top: 12px; background: var(--surface); }   /* Edit shares, Save: always in reach */
+  .phone .h-status { max-width: none; font-size: 12.5px; }
 
   .phone .sidebar { height: calc(60px + env(safe-area-inset-bottom)); padding-bottom: calc(6px + env(safe-area-inset-bottom)); }
   .phone .content { padding-bottom: calc(70px + env(safe-area-inset-bottom)); }

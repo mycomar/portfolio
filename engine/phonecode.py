@@ -12,6 +12,7 @@ import secrets
 ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"   # no I, L, O, U: easy to read and type
 KEY_CHARS = 25                                   # 32^25 = 125 bits, far too many to guess
 PREFIX = "PT1."
+EDIT_PREFIX = "PTE1."                            # one change made on the iPhone, encrypted with the key
 TXN_FIELDS = ["id", "account_id", "symbol", "type", "date", "shares", "price", "fees", "amount", "split_adjusted"]
 
 
@@ -46,8 +47,9 @@ def fingerprint(h):
     return hashlib.sha256(json.dumps(h, sort_keys=True).encode()).hexdigest()
 
 
-def pack(h, key, sent_at):
-    raw = json.dumps(dict(h, key=normalize_key(key), sent_at=sent_at), separators=(",", ":")).encode()
+def pack(h, key, sent_at, merged=()):
+    """`merged`: ids of the iPhone changes these holdings already include, so they aren't made twice."""
+    raw = json.dumps(dict(h, key=normalize_key(key), sent_at=sent_at, merged=list(merged)), separators=(",", ":")).encode()
     return PREFIX + base64.urlsafe_b64encode(gzip.compress(raw, 9)).decode()
 
 

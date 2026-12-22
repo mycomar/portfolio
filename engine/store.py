@@ -41,6 +41,14 @@ CREATE TABLE IF NOT EXISTS settings (
     value  TEXT NOT NULL
 );
 
+-- Changes made on the iPhone that are already in the tables above
+CREATE TABLE IF NOT EXISTS phone_edits (
+    id          TEXT PRIMARY KEY,
+    made_at     TEXT NOT NULL,
+    applied_at  TEXT NOT NULL,
+    label       TEXT NOT NULL
+);
+
 -- Market data cache (safe to delete; it is re-downloaded)
 CREATE TABLE IF NOT EXISTS symbols (
     symbol      TEXT PRIMARY KEY,

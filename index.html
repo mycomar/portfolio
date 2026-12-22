@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' https://raw.githubusercontent.com; manifest-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'">
+  <meta name="robots" content="noindex">
+  <meta name="theme-color" content="#f5f5f7" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#121214" media="(prefers-color-scheme: dark)">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="Portfolio">
+  <meta name="format-detection" content="telephone=no">
+  <link rel="apple-touch-icon" href="apple-touch-icon.png">
+  <link rel="manifest" href="manifest.webmanifest">
+  <title>Portfolio</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%23257de0'/><path d='M7 21l6-6 4 4 8-9' stroke='white' stroke-width='3' fill='none' stroke-linecap='round' stroke-linejoin='round'/></svg>">
+  <link rel="stylesheet" href="style.css?v=20261222093427">
+  <link rel="stylesheet" href="phone.css?v=20261222093427">
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js" integrity="sha384-9nhczxUqK87bcKHh20fSQcTGD4qq5GhayNYSYWqwBkINBhOfQLg/P5HG5lF1urn4" crossorigin="anonymous" defer></script>
+</head>
+<body>
+  <div id="lock" hidden></div>
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+    <symbol id="i-overview" viewBox="0 0 24 24"><path d="M3 3v18h18"/><path d="M7 15l4-4 3 3 6-7"/></symbol>
+    <symbol id="i-watch" viewBox="0 0 24 24"><path d="M12 3.5l2.6 5.3 5.9.9-4.3 4.1 1 5.8L12 16.9l-5.2 2.7 1-5.8-4.3-4.1 5.9-.9z"/></symbol>
+    <symbol id="i-txns" viewBox="0 0 24 24"><path d="M7 4v16M3 8l4-4 4 4"/><path d="M17 20V4M13 16l4 4 4-4"/></symbol>
+    <symbol id="i-accounts" viewBox="0 0 24 24"><path d="M3 9l9-5 9 5"/><path d="M5 10v8M9.7 10v8M14.3 10v8M19 10v8M3 20h18"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.34-5.66M20 4v4h-4"/></symbol>
+    <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></symbol>
+    <symbol id="i-eye-off" viewBox="0 0 24 24"><path d="M3 3l18 18"/><path d="M10.6 5.1A10.6 10.6 0 0 1 12 5c6.4 0 10 7 10 7a17 17 0 0 1-3.1 4M6.6 6.6C3.8 8.3 2 12 2 12s3.6 7 10 7c1.7 0 3.2-.5 4.5-1.2"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/></symbol>
+    <symbol id="i-phone" viewBox="0 0 24 24"><rect x="7" y="2.5" width="10" height="19" rx="2.5"/><path d="M11 18.5h2"/></symbol>
+    <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></symbol>
+    <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></symbol>
+  </svg>
+
+  <aside class="sidebar">
+    <div class="brand">
+      <div class="logo"><svg viewBox="0 0 24 24"><path d="M4 16l5-5 3.5 3.5L20 7"/></svg></div>
+      <span>Portfolio</span>
+    </div>
+    <nav class="nav" aria-label="Sections">
+      <button data-view="overview" title="Overview" aria-label="Overview" class="active"><svg class="i"><use href="#i-overview"/></svg><span>Overview</span></button>
+      <button data-view="watchlist" title="Watchlist" aria-label="Watchlist"><svg class="i"><use href="#i-watch"/></svg><span>Watchlist</span></button>
+      <button data-view="transactions" title="Transactions" aria-label="Transactions"><svg class="i"><use href="#i-txns"/></svg><span>Transactions</span></button>
+      <button data-view="accounts" title="Accounts" aria-label="Accounts"><svg class="i"><use href="#i-accounts"/></svg><span>Accounts</span></button>
+    </nav>
+    <div class="side-foot">
+      <button class="btn side-btn" data-action="add-holdings" title="Add holdings"><svg class="i"><use href="#i-plus"/></svg><span>Add holdings</span></button>
+      <button class="btn side-btn" id="phoneStale" data-action="phone" title="Your holdings changed since you last sent them to the iPhone" hidden><svg class="i"><use href="#i-phone"/></svg><span>Update iPhone</span></button>
+      <div class="updated" id="updated"></div>
+    </div>
+  </aside>
+
+  <div class="content">
+    <header class="page-head">
+      <div>
+        <h1 id="pageTitle">Overview</h1>
+        <div class="page-sub" id="pageSub"></div>
+      </div>
+      <div class="filters">
+        <div class="seg" id="marketSeg" role="group" aria-label="Market"></div>
+        <select id="accountFilter" class="select" aria-label="Account"></select>
+        <div class="seg" id="ccySeg" role="group" aria-label="Display currency"></div>
+        <button class="icon-btn" id="blindBtn" aria-pressed="false" title="Hide amounts (show percentages only)" aria-label="Hide amounts">
+          <svg class="i"><use href="#i-eye"/></svg>
+        </button>
+        <button class="icon-btn" id="refreshBtn" title="Refresh prices" aria-label="Refresh prices">
+          <svg class="i"><use href="#i-refresh"/></svg>
+        </button>
+      </div>
+    </header>
+
+    <main id="main">
+      <div id="banner"></div>
+
+      <!-- OVERVIEW -->
+      <section id="view-overview" class="view">
+        <div id="onboarding" hidden></div>
+        <div id="overviewBody">
+          <div class="stats" id="stats"></div>
+
+          <div class="grid2 big">
+            <div class="card">
+              <div class="card-head">
+                <div><h2>Allocation</h2><div class="sub">Share of the portfolio</div></div>
+                <div class="seg small" id="allocSeg" role="group" aria-label="Allocation by"></div>
+              </div>
+              <div id="allocList"></div>
+            </div>
+            <div class="card">
+              <div class="card-head">
+                <div><h2>Today</h2><div class="sub" id="moversSub">Change since the previous close</div></div>
+              </div>
+              <div class="movers" id="movers"></div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h2>Holdings</h2>
+                <div class="sub">Profit is in your display currency, at the exchange rate of each purchase date. Click a stock for details.</div>
+              </div>
+              <div class="seg small" id="groupSeg" role="group" aria-label="Group holdings"></div>
+            </div>
+            <div class="table-wrap"><table class="data" id="holdingsTable"></table></div>
+          </div>
+
+          <div class="card" id="closedCard" hidden>
+            <div class="card-head"><h2>Closed positions</h2></div>
+            <div class="table-wrap"><table class="data" id="closedTable"></table></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- WATCHLIST -->
+      <section id="view-watchlist" class="view" hidden>
+        <div class="card">
+          <form class="watch-add" id="watchAdd" autocomplete="off">
+            <div class="seg" id="watchMarket" role="group" aria-label="Market"></div>
+            <div class="suggest">
+              <input type="text" id="watchSym" placeholder="Add a stock to watch" spellcheck="false" autocapitalize="characters" aria-label="Stock symbol">
+              <div class="suggest-list" id="watchSug" hidden></div>
+            </div>
+            <button class="btn primary" type="submit"><svg class="i"><use href="#i-plus"/></svg>Add</button>
+          </form>
+          <div class="form-error" id="watchErr"></div>
+          <div class="table-wrap"><table class="data" id="watchTable"></table></div>
+        </div>
+      </section>
+
+      <!-- TRANSACTIONS -->
+      <section id="view-transactions" class="view" hidden>
+        <div class="toolbar">
+          <button class="btn primary" data-action="add-holdings"><svg class="i"><use href="#i-plus"/></svg>Add holdings</button>
+          <button class="btn" data-action="add-txn">Add transaction</button>
+          <a class="btn" href="/api/export.csv" download title="Save all transactions to a file, as a backup"><svg class="i"><use href="#i-download"/></svg>Backup (CSV)</a>
+          <input type="search" id="txnSearch" placeholder="Filter by stock, account or note" aria-label="Filter transactions">
+        </div>
+        <div class="card flush">
+          <div class="table-wrap"><table class="data" id="txnTable"></table></div>
+        </div>
+      </section>
+
+      <!-- ACCOUNTS -->
+      <section id="view-accounts" class="view" hidden>
+        <div class="toolbar">
+          <button class="btn primary" data-action="add-account"><svg class="i"><use href="#i-plus"/></svg>Add account</button>
+          <button class="btn" data-action="phone"><svg class="i"><use href="#i-phone"/></svg>iPhone</button>
+        </div>
+        <div class="acct-grid" id="acctGrid"></div>
+      </section>
+    </main>
+  </div>
+
+  <dialog id="modal"><div id="modalBody"></div></dialog>
+  <div id="toast" role="status" aria-live="polite"></div>
+
+  <script src="phone.js?v=20261222093427"></script>
+  <script src="app.js?v=20261222093427"></script>
+</body>
+</html>

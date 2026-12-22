@@ -1,0 +1,1239 @@
+'use strict';
+
+/* ============================================================ helpers */
+const $ = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const prefs = {
+  get(k, d) { try { const v = localStorage.getItem('pt.' + k); return v === null ? d : JSON.parse(v); } catch { return d; } },
+  set(k, v) { try { localStorage.setItem('pt.' + k, JSON.stringify(v)); } catch { /* private mode */ } },
+};
+const debounce = (fn, ms) => { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; };
+const todayISO = () => { const d = new Date(); return new Date(d - d.getTimezoneOffset() * 6e4).toISOString().slice(0, 10); };
+const icon = (id, cls = 'i') => `<svg class="${cls}"><use href="#i-${id}"/></svg>`;
+
+const PHONE = !!window.PT_API;   // the iPhone version: same screens, read-only, fed by phone/phone.js
+async function api(path, opts = {}) {
+  if (PHONE) return window.PT_API(path, opts);
+  const res = await fetch(path, {
+    method: opts.method || 'GET',
+    headers: { 'Content-Type': 'application/json' },
+    body: opts.body ? JSON.stringify(opts.body) : undefined,
+  });
+  let data = {};
+  try { data = await res.json(); } catch { /* empty body */ }
+  if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+  return data;
+}
+
+/* ============================================================ state */
+const VIEWS = { overview: 'Overview', watchlist: 'Watchlist', transactions: 'Transactions', accounts: 'Accounts' };
+const state = {
+  view: prefs.get('view', 'overview'),
+  currency: prefs.get('currency', 'USD'),
+  account: String(prefs.get('scope', '')),   // '' all, 'US' / 'BIST' a whole market, or one account id
+  alloc: prefs.get('alloc', 'stocks'),
+  group: prefs.get('group', 'combined'),
+  sort: prefs.get('sort', { key: 'value', dir: -1 }),
+  blind: prefs.get('blind', false),        // hide every amount of money; show percentages only
+  watchMarket: prefs.get('watchMarket', 'US'),
+  data: null,
+  hist: null,
+  txns: null,
+  watch: null,
+};
+if (!VIEWS[state.view]) state.view = 'overview';
+const accounts = () => (state.data && state.data.accounts) || [];
+
+/* ============================================================ formatting */
+const CCY_SYMBOL = { USD: '$', TRY: '₺', EUR: '€', GBP: '£', ILS: '₪' };
+const MINUS = '−';
+const MASK = '••••';
+
+// Amounts of the user's money. In hide-amounts mode they are masked unless `always` (prices, form totals).
+function money(v, ccy, { dp, sign = false, compact = false, always = false } = {}) {
+  if (state.blind && !always) return MASK;
+  if (v == null || !isFinite(v)) return '—';
+  const a = Math.abs(v);
+  if (dp == null) dp = a >= 1000 ? 0 : 2;
+  const body = compact
+    ? new Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: a >= 1e6 ? 2 : 1 }).format(a)
+    : new Intl.NumberFormat('en-US', { minimumFractionDigits: dp, maximumFractionDigits: dp }).format(a);
+  const pre = v < -1e-9 ? MINUS : (sign && v > 1e-9 ? '+' : '');
+  return pre + (CCY_SYMBOL[ccy] ?? ccy + ' ') + body;
+}
+// A share price is public market data, not the user's money, so it always shows.
+const price = (v, ccy) => money(v, ccy, { dp: v != null && Math.abs(v) < 1 ? 4 : 2, always: true });
+function pct(v, { sign = true, dp = 2 } = {}) {
+  if (v == null || !isFinite(v)) return '—';
+  return (v < -1e-9 ? MINUS : (sign && v > 1e-9 ? '+' : '')) + (Math.abs(v) * 100).toFixed(dp) + '%';
+}
+const tone = v => (v > 1e-9 ? 'up' : v < -1e-9 ? 'down' : '');
+const num = (v, dp = 4) => new Intl.NumberFormat('en-US', { maximumFractionDigits: dp }).format(v);
+const qty = v => (state.blind ? '••' : num(v));
+function parseISO(d) { const [y, m, dd] = d.split('-').map(Number); return new Date(y, m - 1, dd); }
+const fmtDate = d => parseISO(d).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+const shortSym = s => (s || '').replace(/\.IS$/, '');
+const ratio = (a, b) => (b && Math.abs(b) > 1e-9 ? a / b : null);
+
+const pill = (v, cls = '') => `<span class="pill ${tone(v)} ${cls}">${pct(v)}</span>`;
+const isTR = (sym, market) => market === 'Borsa Istanbul' || /\.IS$/.test(sym || '');
+const avatar = (sym, market, lg = false) =>
+  `<div class="avatar${isTR(sym, market) ? ' tr' : ''}${lg ? ' lg' : ''}" aria-hidden="true">${esc(shortSym(sym).split(/[-.]/)[0].slice(0, 4))}</div>`;
+const stockCell = (r, sub, extra = '') =>
+  `<div class="stock">${avatar(r.symbol, r.market)}<div style="min-width:0"><div class="sym">${esc(r.display_symbol)}${extra}</div><span class="nm">${esc(sub ?? r.name)}</span></div></div>`;
+const wbar = (w, max) => `<span class="wbar"><i style="width:${Math.min(100, (w || 0) / max * 100).toFixed(1)}%"></i></span>`;
+
+/* ============================================================ UI bits */
+function seg(el, options, value, onChange) {
+  el.innerHTML = options.map(([v, l]) => `<button type="button" data-v="${esc(v)}" class="${v === value ? 'active' : ''}">${esc(l)}</button>`).join('');
+  el.onclick = e => { const b = e.target.closest('button'); if (b && b.dataset.v !== value) onChange(b.dataset.v); };
+}
+function toast(msg) {
+  const t = $('#toast'); t.textContent = msg; t.classList.add('show');
+  clearTimeout(toast._t); toast._t = setTimeout(() => t.classList.remove('show'), 2600);
+}
+function banner(items, kind = 'warn') {
+  const el = $('#banner');
+  items = [...new Set(items || [])];
+  if (!items.length) { el.innerHTML = ''; return; }
+  const list = items.length === 1 ? esc(items[0]) : `<ul>${items.map(i => `<li>${esc(i)}</li>`).join('')}</ul>`;
+  el.innerHTML = `<div class="banner ${kind === 'error' ? 'error' : ''}">${list}</div>`;
+}
+function setLoading(on) {
+  $('#main').classList.toggle('loading', on && !!state.data);
+  $('#refreshBtn').classList.toggle('spinning', on);
+}
+function cssVar(name) { return getComputedStyle(document.documentElement).getPropertyValue(name).trim(); }
+function alpha(hex, a) {
+  let h = hex.replace('#', '');
+  if (h.length === 3) h = h.split('').map(c => c + c).join('');
+  const n = parseInt(h, 16);
+  return `rgba(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255},${a})`;
+}
+
+const modal = $('#modal');
+let detailSymbol = null;   // symbol whose detail is open in the modal, to redraw it when amounts are hidden/shown
+function openModal(html, { wide = false } = {}) {
+  detailSymbol = null;
+  $('#modalBody').innerHTML = html;
+  modal.classList.toggle('wide', wide);
+  if (!modal.open) modal.showModal();
+}
+function closeModal() { if (modal.open) modal.close(); }
+modal.addEventListener('click', e => {
+  if (e.target === modal) closeModal();
+  if (e.target.closest('[data-close]')) closeModal();
+});
+modal.addEventListener('close', () => { detailSymbol = null; if (detailChart) { detailChart.destroy(); detailChart = null; } });
+
+/* ============================================================ hide amounts */
+function applyBlind() {
+  document.documentElement.classList.toggle('blind', state.blind);
+  const b = $('#blindBtn');
+  b.setAttribute('aria-pressed', String(state.blind));
+  b.title = state.blind ? 'Show amounts' : 'Hide amounts (show percentages only)';
+  b.setAttribute('aria-label', b.title);
+  b.innerHTML = icon(state.blind ? 'eye-off' : 'eye');
+}
+function toggleBlind() {
+  state.blind = !state.blind;
+  prefs.set('blind', state.blind);
+  applyBlind();
+  renderCurrent();
+  if (detailSymbol) openHolding(detailSymbol);
+  toast(state.blind ? 'Amounts hidden: showing percentages only' : 'Amounts shown');
+}
+window.ptToggleBlind = toggleBlind;   // called by the Mac app's View › Hide Amounts menu item
+$('#blindBtn').addEventListener('click', toggleBlind);
+
+/* ============================================================ data loading */
+async function refreshAll({ refresh = false } = {}) {
+  setLoading(true);
+  try {
+    const q = `currency=${state.currency}&account=${state.account}`;
+    state.data = await api(`/api/portfolio?${q}${refresh ? '&refresh=1' : ''}`);
+    if (state.account && !MARKETS[state.account] && !accounts().some(a => String(a.id) === String(state.account))) state.account = '';
+    prefs.set('scope', state.account);
+    renderControls();
+    const warns = [...(state.data.warnings || [])];
+    if (state.view === 'watchlist') {
+      state.watch = await api('/api/watchlist');
+      warns.push(...(state.watch.warnings || []));
+    }
+    banner(warns);
+    renderHead();
+    checkPhone();
+    if (state.view === 'overview') {
+      renderOverview();
+    } else if (state.view === 'transactions') {
+      await loadTransactions();
+    } else if (state.view === 'watchlist') {
+      renderWatchlist();
+    } else {
+      renderAccounts();
+    }
+  } catch (e) {
+    banner([e.message], 'error');
+  } finally {
+    setLoading(false);
+  }
+}
+
+async function loadTransactions() {
+  const d = await api(`/api/transactions?account=${state.account}`);
+  state.txns = d.transactions;
+  renderTxns();
+}
+
+function renderCurrent() {
+  if (!state.data) return;
+  renderHead();
+  if (state.view === 'overview') renderOverview();
+  else if (state.view === 'transactions') renderTxns();
+  else if (state.view === 'watchlist') renderWatchlist();
+  else renderAccounts();
+}
+
+/* ============================================================ page head & controls */
+// The view filter: '' (everything), 'US' or 'BIST' (all accounts of that market as one), or one account's id.
+const MARKETS = { US: 'US stocks', BIST: 'Borsa Istanbul' };
+const scopeName = () => MARKETS[state.account] || (accounts().find(a => String(a.id) === String(state.account)) || {}).name || 'All accounts';
+// The account a form should start on: the filtered account, else the first one in the filtered market.
+const defaultAccountId = () => (MARKETS[state.account]
+  ? (accounts().find(a => a.market === state.account) || accounts()[0] || {}).id
+  : state.account) || (accounts()[0] || {}).id;
+function setScope(v) { state.account = v; refreshAll(); }
+
+function renderControls() {
+  const markets = new Set(accounts().map(a => a.market));
+  const both = markets.has('US') && markets.has('BIST');
+  seg($('#marketSeg'), [['', 'All'], ['US', 'US'], ['BIST', 'Borsa Istanbul']], MARKETS[state.account] || !state.account ? state.account : null, setScope);
+  $('#marketSeg').dataset.both = both ? '1' : '';
+  const sel = $('#accountFilter');
+  sel.innerHTML = `<option value="">${MARKETS[state.account] ? 'All ' + MARKETS[state.account] + ' accounts' : 'All accounts'}</option>` +
+    accounts().filter(a => !MARKETS[state.account] || a.market === state.account)
+      .map(a => `<option value="${a.id}">${esc(a.name)}</option>`).join('');
+  sel.value = MARKETS[state.account] ? '' : state.account;
+  const ccys = (state.data && state.data.currencies) || ['USD', 'TRY'];
+  if (!ccys.includes(state.currency)) state.currency = ccys[0];
+  seg($('#ccySeg'), ccys.map(c => [c, (CCY_SYMBOL[c] ? CCY_SYMBOL[c] + ' ' : '') + c]), state.currency, v => {
+    state.currency = v; prefs.set('currency', v); refreshAll();
+  });
+  updateFilters();
+}
+function updateFilters() {
+  const v = state.view;
+  const scoped = v === 'overview' || v === 'transactions';
+  $('#marketSeg').hidden = !scoped || !$('#marketSeg').dataset.both;
+  $('#accountFilter').hidden = !scoped || (accounts().length < 2 && !state.account);
+  $('#ccySeg').hidden = v === 'watchlist' || v === 'transactions';
+}
+$('#accountFilter').addEventListener('change', e => {
+  // "All … accounts" keeps the chosen market; picking one account narrows to it
+  setScope(e.target.value || (MARKETS[state.account] ? state.account : ''));
+});
+$('#refreshBtn').addEventListener('click', () => refreshAll({ refresh: true }));
+$$('.nav button').forEach(b => b.addEventListener('click', () => showView(b.dataset.view)));
+
+// Just the time for today's prices; older ones also say which day
+function priceTime(t) {
+  const clock = { hour: '2-digit', minute: '2-digit' };
+  if (t.toDateString() === new Date().toDateString()) return t.toLocaleTimeString('en-US', clock);
+  return t.toLocaleString('en-US', { month: 'short', day: 'numeric', ...clock });
+}
+
+function renderHead() {
+  const d = state.data;
+  $('#pageTitle').textContent = VIEWS[state.view];
+  const upd = d && d.updated_at ? priceTime(new Date(d.updated_at * 1000)) : null;
+  const bits = [];
+  if (state.view === 'overview') {
+    if (!PHONE || state.account) bits.push(esc(scopeName()));
+    if (upd) bits.push('Prices ' + upd);
+    if (d && d.fx && d.fx.TRY && !(PHONE && state.account)) bits.push('USD/TRY ' + d.fx.TRY.toFixed(2));
+  } else if (state.view === 'watchlist') {
+    const n = state.watch ? state.watch.items.length : 0;
+    bits.push(`${n} ${n === 1 ? 'stock' : 'stocks'}`);
+    if (!PHONE) bits.push('Prices in each stock’s own currency');
+  } else if (state.view === 'transactions') {
+    bits.push(esc(scopeName()));
+    if (state.txns) bits.push(`${state.txns.length} ${state.txns.length === 1 ? 'transaction' : 'transactions'}`);
+  } else {
+    const n = accounts().length;
+    bits.push(`${n} ${n === 1 ? 'account' : 'accounts'}`);
+  }
+  $('#pageSub').innerHTML = bits.map(b => `<span>${b}</span>`).join('<span class="faint">·</span>') +
+    (state.blind ? `<span class="tag" title="Money amounts are hidden. Use the eye button to show them.">${icon('lock')}Amounts hidden</span>` : '');
+  $('#updated').textContent = upd ? 'Prices updated ' + upd : '';
+}
+
+function showView(v) {
+  state.view = v;
+  prefs.set('view', v);
+  $$('.nav button').forEach(b => b.classList.toggle('active', b.dataset.view === v));
+  $$('.view').forEach(s => { s.hidden = s.id !== 'view-' + v; });
+  $('#pageTitle').textContent = VIEWS[v];
+  updateFilters();
+  window.scrollTo(0, 0);
+  refreshAll();
+}
+
+document.addEventListener('click', e => {
+  const go = e.target.closest('[data-go]');
+  if (go) { closeModal(); showView(go.dataset.go); return; }
+  const b = e.target.closest('[data-action]');
+  if (!b) return;
+  const a = b.dataset.action;
+  if (a === 'add-txn') txnForm(null, { symbol: b.dataset.symbol, account_id: b.dataset.account });
+  if (a === 'add-holdings') holdingsForm(b.dataset.account, b.dataset.symbol);
+  if (a === 'add-account') accountForm(null);
+  if (a === 'phone') phonePanel();
+});
+
+/* ============================================================ overview */
+function renderOverview() {
+  const d = state.data;
+  const empty = !d.has_transactions;
+  $('#onboarding').hidden = !empty;
+  $('#overviewBody').hidden = empty;
+  if (empty) { renderOnboarding(); return; }
+  renderStats();
+  seg($('#allocSeg'), [['stocks', 'Stocks'], ['accounts', 'Accounts'], ['markets', 'Markets']], state.alloc, v => {
+    state.alloc = v; prefs.set('alloc', v); renderOverview();
+  });
+  seg($('#groupSeg'), [['combined', 'Combined'], ['account', 'By account']], state.group, v => {
+    state.group = v; prefs.set('group', v); renderOverview();
+  });
+  renderAllocation();
+  renderMovers();
+  renderHoldings();
+  renderClosed();
+}
+
+function renderOnboarding() {
+  const has = accounts().length > 0;
+  if (PHONE) {
+    $('#onboarding').innerHTML = `<div class="card onboard">${icon('overview', 'i big-i')}<h2>No holdings yet</h2>
+      <p>Add your holdings in the Mac app, then send them again from Accounts › iPhone.</p></div>`;
+    return;
+  }
+  $('#onboarding').innerHTML = `
+    <div class="card onboard">
+      ${icon(has ? 'overview' : 'accounts', 'i big-i')}
+      <h2>${has ? 'Now add your holdings' : 'All your stock accounts in one place'}</h2>
+      <p>${has
+        ? 'Type in what each account holds today: the stock, number of shares and your average cost. Prices for US and Borsa Istanbul stocks update automatically.'
+        : 'Start by adding your brokerage accounts, in the US and on Borsa Istanbul. Then type in what each one holds. Prices update automatically, and everything stays on this Mac.'}</p>
+      <div class="steps">
+        ${has ? `<button class="btn primary" data-action="add-holdings">${icon('plus')}Add holdings</button><button class="btn" data-action="add-txn">Add a single transaction</button>`
+              : `<button class="btn primary" data-action="add-account">${icon('plus')}Add your first account</button>`}
+        <button class="btn" data-go="watchlist">${icon('watch')}Start a watchlist</button>
+      </div>
+      <p class="faint" style="margin:22px auto 0;font-size:12.5px">The ${icon('eye')} button at the top hides every amount and shows only percentages.</p>
+    </div>`;
+}
+
+function renderStats() {
+  const s = state.data.summary, c = state.currency;
+  const realizedPct = s.sold_cost > 1e-9 ? s.realized / s.sold_cost : null;
+  const extra = (s.realized || s.dividends) && !state.blind
+    ? `<span>incl. ${money(s.realized, c, { sign: true, dp: 0 })} realized${s.dividends ? `, ${money(s.dividends, c, { dp: 0 })} dividends` : ''}</span>` : '';
+  const cards = state.blind ? [
+    { label: 'Total return', value: `<span class="${tone(s.total_pct)}">${pct(s.total_pct)}</span>`, meta: 'All profit and dividends, on what you invested' },
+    { label: 'Today', value: `<span class="${tone(s.day_change_pct)}">${pct(s.day_change_pct)}</span>`, meta: 'Change since the previous close' },
+    { label: 'Unrealized profit', value: `<span class="${tone(s.unrealized_pct)}">${pct(s.unrealized_pct)}</span>`, meta: 'On the stocks you hold now' },
+    { label: 'Realized profit', value: `<span class="${tone(realizedPct)}">${pct(realizedPct)}</span>`, meta: realizedPct == null ? 'No sales yet' : 'On the shares you sold' },
+  ] : [
+    { label: 'Total value', value: money(s.value, c, { dp: 0 }), meta: `<span>Invested ${money(s.cost, c, { dp: 0 })}</span>` },
+    { label: 'Today', value: `<span class="${tone(s.day_change)}">${money(s.day_change, c, { sign: true, dp: 0 })}</span>`, meta: `${pill(s.day_change_pct)}<span>since the previous close</span>` },
+    { label: 'Unrealized profit', value: `<span class="${tone(s.unrealized)}">${money(s.unrealized, c, { sign: true, dp: 0 })}</span>`, meta: `${pill(s.unrealized_pct)}<span>on current holdings</span>` },
+    { label: 'Total profit', value: `<span class="${tone(s.total_pl)}">${money(s.total_pl, c, { sign: true, dp: 0 })}</span>`,
+      meta: `${pill(s.total_pct)}${extra}` },
+  ];
+  $('#stats').innerHTML = cards.map(k => `
+    <div class="stat"><div class="label">${k.label}</div><div class="value">${k.value}</div><div class="meta">${k.meta}</div></div>`).join('');
+}
+
+/* ---------- allocation (ranked bars) */
+function renderAllocation() {
+  const d = state.data, c = state.currency;
+  let rows = [];
+  let foot = '';
+  if (state.alloc === 'stocks') {
+    rows = d.holdings.map(h => ({ name: h.display_symbol, sub: h.name, weight: h.weight, value: h.value }));
+  } else if (state.alloc === 'accounts') {
+    const mkt = MARKETS[state.account] ? state.account : null;   // a market view shows just that market's accounts
+    const list = d.by_account.filter(a => a.value > 0 && (!mkt || a.market === mkt));
+    const total = list.reduce((s, a) => s + a.value, 0);
+    rows = list.map(a => ({ name: a.name, sub: a.market === 'BIST' ? 'Borsa Istanbul' : 'US', weight: mkt ? ratio(a.value, total) || 0 : a.weight, value: a.value }));
+    if (state.account && !mkt) foot = 'Shows all accounts, whatever the account filter is set to.';
+  } else {
+    rows = d.by_market.map(m => ({ name: m.name, sub: m.unrealized_pct != null ? pct(m.unrealized_pct) + ' profit' : '', weight: m.weight, value: m.value }));
+  }
+  rows.sort((a, b) => b.weight - a.weight);   // every row is listed, smallest included: no "Other" group
+  const max = Math.max(...rows.map(r => r.weight), 0.0001);
+  $('#allocList').innerHTML = rows.length ? `<div class="bars">${rows.map(r => `
+    <div class="bar-row ${r.other ? 'other' : ''}">
+      <div class="bar-name">${esc(r.name)}<small>${esc(r.sub)}</small></div>
+      <div class="bar-val">${pct(r.weight, { sign: false, dp: 1 })}${state.blind ? '' : `<small>${money(r.value, c, { compact: true })}</small>`}</div>
+      <div class="bar-track"><div class="bar-fill" style="width:${(r.weight / max * 100).toFixed(2)}%"></div></div>
+    </div>`).join('')}${foot ? `<div class="foot">${foot}</div>` : ''}</div>` : '<div class="muted">Nothing to show.</div>';
+}
+
+/* ---------- today's movers */
+function renderMovers() {
+  const c = state.currency;
+  const moved = state.data.holdings.filter(h => h.day_change_pct != null && Math.abs(h.day_change_pct) > 1e-9)
+    .sort((a, b) => b.day_change_pct - a.day_change_pct);
+  const el = $('#movers');
+  if (!moved.length) { el.innerHTML = '<div class="empty" style="padding:32px 10px">No price changes yet today.</div>'; return; }
+  const list = moved.length <= 10 ? moved : [...moved.slice(0, 5), null, ...moved.slice(-5)];
+  el.innerHTML = list.map(h => h === null ? '<div class="divider"></div>' : `
+    <div class="mover" data-symbol="${esc(h.symbol)}">
+      ${avatar(h.symbol, h.market)}
+      <div class="grow"><div class="sym">${esc(h.display_symbol)}</div><span class="nm">${esc(h.name)}</span></div>
+      <div class="right">${pill(h.day_change_pct)}${state.blind ? '' : `<div class="cs ${tone(h.day_change)}">${money(h.day_change, c, { sign: true })}</div>`}</div>
+    </div>`).join('');
+  $$('.mover', el).forEach(m => m.addEventListener('click', () => openHolding(m.dataset.symbol)));
+}
+
+/* ---------- holdings table */
+function maxWeight() { return Math.max(...state.data.holdings.map(h => h.weight), 0.0001); }
+
+function holdingCols() {
+  const c = state.currency, B = state.blind, mw = maxWeight();
+  if (PHONE) return [
+    { key: 'display_symbol', label: 'Stock', l: true, render: r => `<div class="stock">${avatar(r.symbol, r.market)}<div style="min-width:0"><div class="sym">${esc(r.display_symbol)}</div>
+        <span class="nm">${price(r.price, r.currency)} <span class="${tone(r.day_change_pct)}">${pct(r.day_change_pct)}</span></span></div></div>` },
+    { key: 'value', label: B ? 'Weight' : 'Value', render: r => (B ? '' : `<div class="cm">${money(r.value, c, { dp: 0 })}</div>`) +
+        `<div class="${B ? 'cm' : 'cs'}">${pct(r.weight, { sign: false, dp: 1 })}</div>` },
+    { key: B ? 'unrealized_pct' : 'unrealized', label: 'Profit', render: r => `<div class="cm">${pill(r.unrealized_pct)}</div>` +
+        (B ? '' : `<div class="cs ${tone(r.unrealized)}">${money(r.unrealized, c, { sign: true, dp: 0 })}</div>`) },
+  ];
+  const cols = [
+    { key: 'display_symbol', label: 'Stock', l: true, render: r => stockCell(r,
+        r.name + (state.group === 'combined' && r.accounts && r.accounts.length > 1 ? ` · ${r.accounts.length} accounts` : '')) },
+  ];
+  if (state.group === 'account') cols.push({ key: 'account', label: 'Account', l: true, render: r => `<span class="muted">${esc(r.account)}</span>` });
+  cols.push(
+    { key: 'day_change_pct', label: 'Price', render: r => `<div class="cm">${price(r.price, r.currency)}</div><div class="cs ${tone(r.day_change_pct)}">${pct(r.day_change_pct)} today</div>` },
+    B ? { key: 'avg_cost', label: 'Avg cost', render: r => `<div class="cm">${price(r.avg_cost, r.currency)}</div><div class="cs">per share</div>` }
+      : { key: 'shares', label: 'Position', render: r => `<div class="cm">${num(r.shares)} ${r.shares === 1 ? 'share' : 'shares'}</div><div class="cs">avg ${price(r.avg_cost, r.currency)}</div>` },
+    { key: 'value', label: B ? 'Weight' : 'Market value', render: r => B
+        ? `<div class="cm">${pct(r.weight, { sign: false, dp: 1 })}</div><div class="cs">${wbar(r.weight, mw)}</div>`
+        : `<div class="cm">${money(r.value, c)}</div><div class="cs">${wbar(r.weight, mw)}${pct(r.weight, { sign: false, dp: 1 })}</div>` },
+    { key: B ? 'unrealized_pct' : 'unrealized', label: 'Profit / loss', render: r => {
+        const sub = [];
+        if (!B) sub.push(`<span class="${tone(r.unrealized)}">${money(r.unrealized, c, { sign: true })}</span>`);
+        if (r.currency !== c) sub.push(`<span title="Return measured in ${esc(r.currency)}, the currency the stock trades in">${pct(r.native_return_pct)} in ${esc(r.currency)}</span>`);
+        return `<div class="cm">${pill(r.unrealized_pct)}</div>${sub.length ? `<div class="cs">${sub.join(' · ')}</div>` : ''}`;
+      } },
+  );
+  return cols;
+}
+
+function sortRows(rows) {
+  const { key, dir } = state.sort;
+  return [...rows].sort((a, b) => {
+    const x = a[key], y = b[key];
+    if (x == null && y == null) return 0;
+    if (x == null) return 1;
+    if (y == null) return -1;
+    return (typeof x === 'string' ? x.localeCompare(y) : x - y) * dir;
+  });
+}
+
+function renderHoldings() {
+  const d = state.data, c = state.currency, s = d.summary, B = state.blind;
+  const cols = holdingCols();
+  const rows = sortRows(state.group === 'combined' ? d.holdings : d.positions);
+  const head = cols.map(col => `<th class="sortable ${col.l ? 'l' : ''} ${state.sort.key === col.key ? 'sorted' + (state.sort.dir > 0 ? ' asc' : '') : ''}" data-key="${col.key}">${col.label}</th>`).join('');
+  const body = rows.map(r => `<tr class="click" data-symbol="${esc(r.symbol)}">${cols.map(col => `<td class="${col.l ? 'l' : ''}">${col.render(r)}</td>`).join('')}</tr>`).join('');
+  const footCells = cols.map((col, i) => {
+    if (i === 0) return `<td class="l">Total · ${rows.length} ${rows.length === 1 ? 'position' : 'positions'}</td>`;
+    if (col.key === 'value') return `<td>${B ? '100%' : money(s.value, c)}</td>`;
+    if (col.key === 'unrealized' || col.key === 'unrealized_pct') return `<td><div class="cm">${pill(s.unrealized_pct)}</div>${B ? '' : `<div class="cs ${tone(s.unrealized)}">${money(s.unrealized, c, { sign: true })}</div>`}</td>`;
+    if (col.key === 'day_change_pct') return `<td><div class="cs ${tone(s.day_change_pct)}">${pct(s.day_change_pct)} today</div></td>`;
+    return `<td class="${col.l ? 'l' : ''}"></td>`;
+  }).join('');
+  const t = $('#holdingsTable');
+  t.innerHTML = `<thead><tr>${head}</tr></thead><tbody>${body}</tbody><tfoot><tr>${footCells}</tr></tfoot>`;
+  t.querySelectorAll('th.sortable').forEach(th => th.addEventListener('click', () => {
+    const k = th.dataset.key;
+    state.sort = state.sort.key === k ? { key: k, dir: -state.sort.dir } : { key: k, dir: ['display_symbol', 'account'].includes(k) ? 1 : -1 };
+    prefs.set('sort', state.sort);
+    renderHoldings();
+  }));
+  t.querySelectorAll('tbody tr').forEach(tr => tr.addEventListener('click', () => openHolding(tr.dataset.symbol)));
+}
+
+function renderClosed() {
+  const d = state.data, c = state.currency, B = state.blind;
+  $('#closedCard').hidden = !d.closed.length;
+  if (!d.closed.length) return;
+  $('#closedTable').innerHTML = `
+    <thead><tr><th class="l">Stock</th><th>Realized profit</th>${B ? '' : '<th>Dividends</th>'}<th>Total return</th></tr></thead>
+    <tbody>${d.closed.map(r => `<tr class="click" data-symbol="${esc(r.symbol)}">
+      <td class="l">${stockCell(r)}</td>
+      <td>${B ? `<div class="cm">${pill(r.realized_pct)}</div>`
+              : `<div class="cm ${tone(r.realized)}">${money(r.realized, c, { sign: true })}</div><div class="cs ${tone(r.realized_pct)}">${pct(r.realized_pct)}</div>`}</td>
+      ${B ? '' : `<td>${money(r.dividends, c)}</td>`}
+      <td>${B ? `<div class="cm">${pill(r.total_pct)}</div>`
+              : `<div class="cm ${tone(r.total_pl)}">${money(r.total_pl, c, { sign: true })}</div><div class="cs ${tone(r.total_pct)}">${pct(r.total_pct)}</div>`}</td>
+    </tr>`).join('')}</tbody>`;
+  $$('#closedTable tbody tr').forEach(tr => tr.addEventListener('click', () => openHolding(tr.dataset.symbol)));
+}
+
+/* ---------- value chart */
+let valueChart = null, detailChart = null;
+const crosshair = {
+  id: 'crosshair',
+  afterDatasetsDraw(chart) {
+    const act = chart.tooltip && chart.tooltip.getActiveElements();
+    if (!act || !act.length) return;
+    const x = act[0].element.x, { top, bottom } = chart.chartArea, ctx = chart.ctx;
+    ctx.save(); ctx.strokeStyle = cssVar('--axis'); ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(x, top); ctx.lineTo(x, bottom); ctx.stroke(); ctx.restore();
+  },
+};
+function chartBase() {
+  if (window.Chart) {
+    Chart.defaults.font.family = getComputedStyle(document.body).fontFamily;
+    Chart.defaults.font.size = 11;
+    Chart.defaults.color = cssVar('--ink-3');
+  }
+}
+function tickDate(label, spanDays) {
+  const d = parseISO(label);
+  return spanDays > 200
+    ? d.toLocaleDateString('en-US', { month: 'short', year: '2-digit' }).replace(' ', " '")
+    : d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+}
+function tooltipStyle() {
+  return {
+    backgroundColor: cssVar('--surface'), titleColor: cssVar('--ink'), bodyColor: cssVar('--ink'), footerColor: cssVar('--ink-2'),
+    borderColor: cssVar('--border'), borderWidth: 1, padding: 10, cornerRadius: 10, boxPadding: 4,
+    usePointStyle: true, titleFont: { weight: '600' }, footerFont: { weight: '500' },
+  };
+}
+// vertical wash under a line: the series colour fading to transparent
+const wash = hex => ctx => {
+  const a = ctx.chart.chartArea;
+  if (!a) return alpha(hex, 0.08);
+  const g = ctx.chart.ctx.createLinearGradient(0, a.top, 0, a.bottom);
+  g.addColorStop(0, alpha(hex, 0.22));
+  g.addColorStop(1, alpha(hex, 0));
+  return g;
+};
+
+/* ============================================================ stock detail (holding or watchlist) */
+async function openHolding(symbol) {
+  const d0 = state.data || { holdings: [], closed: [] };
+  const row = d0.holdings.find(h => h.symbol === symbol) || d0.closed.find(h => h.symbol === symbol);
+  const B = state.blind;
+  if (!modal.open || detailSymbol !== symbol) {
+    openModal(`<div class="modal-head"><h2>${esc(shortSym(symbol))}</h2><button class="close-x" data-close aria-label="Close">×</button></div>
+               <div class="modal-body muted">Loading…</div>`, { wide: true });
+  }
+  detailSymbol = symbol;
+  let d;
+  try { d = await api(`/api/symbol?symbol=${encodeURIComponent(symbol)}&currency=${state.currency}`); }
+  catch (e) { const mb = $('#modalBody .modal-body'); if (mb) mb.textContent = e.message; return; }
+  if (detailSymbol !== symbol) return;
+  if (detailChart) { detailChart.destroy(); detailChart = null; }
+  const c = state.currency, nc = d.currency;
+  const owned = d.transactions.length > 0;
+  const stat = (label, v) => `<div><div class="label">${label}</div><div class="v">${v}</div></div>`;
+  let stats = '';
+  if (owned && row) {
+    const realizedPct = row.realized_pct;
+    stats = (B ? [
+      stat('Avg cost', price(row.avg_cost, nc)),
+      stat('Price', `${price(row.price, nc)} <small class="${tone(row.day_change_pct)}">${pct(row.day_change_pct)}</small>`),
+      stat('Weight', row.shares > 0 ? pct(row.weight, { sign: false, dp: 1 }) : '—'),
+      stat('Unrealized profit', `<span class="${tone(row.unrealized_pct)}">${pct(row.unrealized_pct)}</span>`),
+      stat(`Return in ${esc(nc)}`, `<span class="${tone(row.native_return_pct)}">${pct(row.native_return_pct)}</span>`),
+      stat('Realized profit', `<span class="${tone(realizedPct)}">${pct(realizedPct)}</span>`),
+      stat('Total return', `<span class="${tone(row.total_pct)}">${pct(row.total_pct)}</span>`),
+      stat('Accounts', esc(row.accounts ? row.accounts.length : 1)),
+    ] : [
+      stat('Shares', num(row.shares)),
+      stat('Avg cost', price(row.avg_cost, nc)),
+      stat('Price', `${price(row.price, nc)} <small class="${tone(row.day_change_pct)}">${pct(row.day_change_pct)}</small>`),
+      stat('Market value', money(row.value, c)),
+      stat('Unrealized profit', `<span class="${tone(row.unrealized)}">${money(row.unrealized, c, { sign: true })} <small>${pct(row.unrealized_pct)}</small></span>`),
+      stat(nc !== c ? `Return in ${esc(nc)}` : 'Weight', nc !== c ? `<span class="${tone(row.native_return_pct)}">${pct(row.native_return_pct)}</span>` : pct(row.weight, { sign: false, dp: 1 })),
+      stat('Realized profit', `<span class="${tone(row.realized)}">${money(row.realized, c, { sign: true })}</span>`),
+      stat('Dividends', money(row.dividends, c)),
+    ]).join('');
+  } else {
+    const hc = d.history.closes, hd = d.history.dates;
+    const yearAgo = new Date(); yearAgo.setFullYear(yearAgo.getFullYear() - 1);
+    const from = yearAgo.toISOString().slice(0, 10);
+    const year = hc.filter((_, i) => hd[i] >= from);
+    const first = year.length ? year[0] : null;
+    stats = [
+      stat('Price', `${price(d.price, nc)} <small class="${tone(d.price - d.prev_close)}">${pct(ratio(d.price - d.prev_close, d.prev_close))}</small>`),
+      stat('1 year', `<span class="${tone(d.price - first)}">${pct(ratio(d.price - first, first))}</span>`),
+      stat('52-week low', year.length ? price(Math.min(...year, d.price ?? Infinity), nc) : '—'),
+      stat('52-week high', year.length ? price(Math.max(...year, d.price ?? -Infinity), nc) : '—'),
+    ].join('');
+  }
+  const splits = d.splits.filter(s => d.transactions.some(t => t.date < s.date));
+  const splitNote = splits.length ? `<div class="note" style="margin-top:12px">Splits / bonus issues: ${splits.map(s => `${fmtDate(s.date)} (×${num(s.ratio)})`).join(', ')}. Earlier trades are converted to today's share count automatically, shown as <i>adjusted</i> below.</div>` : '';
+  const txRows = d.transactions.map(t => {
+    const adj = t.type !== 'DIVIDEND' && Math.abs(t.adj_shares - t.shares) > 1e-9;
+    return `<tr>
+      <td class="l">${fmtDate(t.date)}</td>
+      <td class="l">${esc(t.account_name)}</td>
+      <td class="l"><span class="badge ${t.type.toLowerCase()}">${t.type}</span></td>
+      <td>${t.type === 'DIVIDEND' ? '' : qty(t.shares) + (adj && !B ? `<div class="cs">adj. ${num(t.adj_shares)}</div>` : '')}</td>
+      <td>${t.type === 'DIVIDEND' ? '' : price(t.price, nc) + (adj ? `<div class="cs">adj. ${price(t.adj_price, nc)}</div>` : '')}</td>
+      <td>${t.type === 'DIVIDEND' ? money(t.amount, nc) : (t.fees ? money(t.fees, nc, { dp: 2 }) : '—')}</td>
+      <td class="l faint">${esc(t.notes)}</td>
+      <td><span class="row-actions"><button class="link-btn" data-edit="${t.id}">Edit</button><button class="link-btn danger" data-del="${t.id}">Delete</button></span></td>
+    </tr>`;
+  }).join('');
+  const preferAcct = (accounts().find(a => a.market === (symbol.endsWith('.IS') ? 'BIST' : 'US')) || {}).id || '';
+  $('#modalBody').innerHTML = `
+    <div class="modal-head">
+      <div class="stock">${avatar(d.symbol, isTR(d.symbol) ? 'Borsa Istanbul' : '', true)}
+        <div style="min-width:0"><h2>${esc(d.display_symbol)} <span class="muted" style="font-weight:500">${esc(d.name)}</span></h2>
+        <div class="sub">${esc(d.exchange)} · prices in ${esc(nc)}${row && row.accounts ? ' · ' + esc(row.accounts.join(', ')) : ''}</div></div></div>
+      <button class="close-x" data-close aria-label="Close">×</button>
+    </div>
+    <div class="modal-body">
+      <div class="stats-grid">${stats}</div>
+      <div class="legend" style="margin-bottom:8px">
+        <span><i class="sw line s1"></i>Price (${esc(nc)})</span>
+        ${owned ? '<span><i class="sw tri buy"></i>Buy</span><span><i class="sw tri sell"></i>Sell</span>' : ''}
+      </div>
+      <div class="chart-box short"><canvas id="detailChart"></canvas></div>
+      ${splitNote}
+      ${owned ? `<div class="section-title">Transactions</div>
+      <div class="table-wrap"><table class="data">
+        <thead><tr><th class="l">Date</th><th class="l">Account</th><th class="l">Type</th><th>Shares</th><th>Price</th><th>Fees / amount</th><th class="l">Notes</th><th></th></tr></thead>
+        <tbody>${txRows}</tbody></table></div>` : ''}
+    </div>
+    <div class="modal-foot">
+      ${owned
+        ? `<button class="btn" data-action="add-txn" data-symbol="${esc(d.symbol)}" data-account="${d.transactions[0].account_id}">${icon('plus')}Add transaction</button>`
+        : `<button class="link-btn danger" data-unwatch="${esc(d.symbol)}">Remove from watchlist</button><span class="spacer"></span>
+           <button class="btn" data-action="add-holdings" data-symbol="${esc(d.symbol)}" data-account="${preferAcct}">${icon('plus')}Add to holdings</button>`}
+      <button class="btn primary" data-close>Done</button>
+    </div>`;
+  const byId = Object.fromEntries(d.transactions.map(t => [t.id, t]));
+  $$('#modalBody [data-edit]').forEach(b => b.addEventListener('click', () => txnForm(byId[b.dataset.edit])));
+  $$('#modalBody [data-del]').forEach(b => b.addEventListener('click', () => deleteTxn(byId[b.dataset.del], () => openHolding(symbol))));
+  $$('#modalBody [data-unwatch]').forEach(b => b.addEventListener('click', () => { closeModal(); unwatch(b.dataset.unwatch); }));
+  renderDetailChart(d);
+}
+
+function renderDetailChart(d) {
+  if (!window.Chart || !d.history.dates.length) return;
+  chartBase();
+  const dates = d.history.dates, closes = d.history.closes, nc = d.currency;
+  const buys = new Array(dates.length).fill(null), sells = new Array(dates.length).fill(null);
+  const meta = {};
+  for (const t of d.transactions) {
+    if (t.type === 'DIVIDEND') continue;
+    let i = dates.findIndex(x => x >= t.date);
+    if (i < 0) i = dates.length - 1;
+    (t.type === 'BUY' ? buys : sells)[i] = t.adj_price;
+    (meta[t.type + i] = meta[t.type + i] || []).push(t);
+  }
+  const span = (parseISO(dates[dates.length - 1]) - parseISO(dates[0])) / 864e5;
+  const surface = cssVar('--surface'), s1 = cssVar('--s1');
+  const marker = (label, data, color, rotation) => ({
+    label, data, showLine: false, pointStyle: 'triangle', rotation, pointRadius: 7, pointHoverRadius: 8,
+    backgroundColor: color, borderColor: surface, borderWidth: 2, pointHitRadius: 12,
+  });
+  detailChart = new Chart($('#detailChart'), {
+    type: 'line',
+    data: {
+      labels: dates,
+      datasets: [
+        { label: 'Price', data: closes, borderColor: s1, backgroundColor: wash(s1), fill: 'start', borderWidth: 2, pointRadius: 0, pointHoverRadius: 3, tension: 0 },
+        marker('Buy', buys, cssVar('--s3'), 0),
+        marker('Sell', sells, cssVar('--s2'), 180),
+      ],
+    },
+    options: {
+      animation: false, responsive: true, maintainAspectRatio: false, spanGaps: true,
+      interaction: { mode: 'index', intersect: false },
+      scales: {
+        x: { grid: { display: false }, border: { color: cssVar('--axis') },
+             ticks: { maxTicksLimit: 7, maxRotation: 0, autoSkipPadding: 16, callback(v) { return tickDate(this.getLabelForValue(v), span); } } },
+        y: { position: 'right', grid: { color: cssVar('--line') }, border: { display: false },
+             ticks: { maxTicksLimit: 5, padding: 8, callback: v => money(v, nc, { compact: v >= 10000, dp: v < 10 ? 2 : 0, always: true }) } },
+      },
+      plugins: {
+        legend: { display: false },
+        tooltip: { ...tooltipStyle(), filter: it => it.raw != null, callbacks: {
+          title: items => fmtDate(items[0].label),
+          label: it => {
+            if (it.datasetIndex === 0) return ` Close: ${price(it.raw, nc)}`;
+            const ts = meta[(it.datasetIndex === 1 ? 'BUY' : 'SELL') + it.dataIndex] || [];
+            return ts.map(t => ` ${t.type === 'BUY' ? 'Bought' : 'Sold'}${state.blind ? '' : ' ' + num(t.adj_shares)} @ ${price(t.adj_price, nc)} · ${t.account_name}`);
+          },
+        } },
+      },
+    },
+    plugins: [crosshair],
+  });
+}
+
+/* ============================================================ watchlist */
+function buildWatchMarket() {
+  seg($('#watchMarket'), [['US', 'US'], ['BIST', 'Borsa Istanbul']], state.watchMarket, v => {
+    state.watchMarket = v; prefs.set('watchMarket', v); buildWatchMarket();
+  });
+  $('#watchSym').placeholder = state.watchMarket === 'BIST' ? 'Add a stock to watch, e.g. ASELS' : 'Add a stock to watch, e.g. NVDA';
+}
+
+function sparkline(vals) {
+  if (!vals || vals.length < 2) return '<span class="faint">—</span>';
+  const W = 92, H = 30, P = 2;
+  const lo = Math.min(...vals), hi = Math.max(...vals), sp = hi - lo || 1;
+  const pts = vals.map((v, i) => `${(P + i * (W - 2 * P) / (vals.length - 1)).toFixed(1)},${(H - P - (v - lo) / sp * (H - 2 * P)).toFixed(1)}`).join(' ');
+  return `<svg class="spark ${tone(vals[vals.length - 1] - vals[0])}" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" aria-hidden="true"><polyline points="${pts}"/></svg>`;
+}
+function range52(lo, hi, p, ccy) {
+  if (lo == null || hi == null || p == null) return '<span class="faint">—</span>';
+  const x = hi > lo ? Math.min(1, Math.max(0, (p - lo) / (hi - lo))) : 0.5;
+  const f = v => money(v, ccy, { dp: v >= 100 ? 0 : 2, always: true });
+  return `<span class="range52" title="Where today's price sits between the lowest and highest close of the past year">
+    <span class="track"><i style="left:${(x * 100).toFixed(1)}%"></i></span><span class="ends"><span>${f(lo)}</span><span>${f(hi)}</span></span></span>`;
+}
+
+function renderWatchlist() {
+  const items = (state.watch && state.watch.items) || [];
+  const t = $('#watchTable');
+  if (!items.length) {
+    t.innerHTML = `<tbody><tr><td class="l" style="border:0;white-space:normal"><div class="empty">${icon('watch', 'i big-i')}
+      <h3>Your watchlist is empty</h3>
+      <div>${PHONE ? 'Add stocks to it in the Mac app, then send your data to the phone again.' : `Add stocks you're following or thinking of buying, from the US or Borsa Istanbul,<br>to see their price, how they've moved and where they sit in their 52-week range.`}</div></div></td></tr></tbody>`;
+    return;
+  }
+  const chg = v => `<span class="${tone(v)}">${pct(v, { dp: 1 })}</span>`;
+  t.innerHTML = `
+    <thead><tr><th class="l">Stock</th><th>Price</th><th>1 month</th><th>1 year</th><th>52-week range</th><th>3 months</th><th>Since added</th><th></th></tr></thead>
+    <tbody>${items.map(w => `<tr class="click" data-symbol="${esc(w.symbol)}">
+      <td class="l">${stockCell(w, null, w.held ? ' <span class="tag" title="You hold this stock">Owned</span>' : '')}</td>
+      <td><div class="cm">${price(w.price, w.currency)}</div><div class="cs ${tone(w.day_pct)}">${pct(w.day_pct)} today</div></td>
+      <td>${chg(w.m1_pct)}</td>
+      <td>${chg(w.y1_pct)}</td>
+      <td>${range52(w.low52, w.high52, w.price, w.currency)}</td>
+      <td>${sparkline(w.spark)}</td>
+      <td><div class="cm">${w.added_at === todayISO() ? '<span class="faint">—</span>' : chg(w.since_pct)}</div><div class="cs">${w.added_at === todayISO() ? 'Added today' : fmtDate(w.added_at)}</div></td>
+      <td><button class="close-x" data-unwatch="${esc(w.symbol)}" title="Remove from watchlist" aria-label="Remove ${esc(w.display_symbol)} from watchlist">×</button></td>
+    </tr>`).join('')}</tbody>`;
+  $$('#watchTable tbody tr').forEach(tr => tr.addEventListener('click', e => {
+    const rm = e.target.closest('[data-unwatch]');
+    if (rm) { e.stopPropagation(); unwatch(rm.dataset.unwatch); return; }
+    openHolding(tr.dataset.symbol);
+  }));
+}
+
+async function reloadWatch() {
+  state.watch = await api('/api/watchlist');
+  if (state.view === 'watchlist') { renderWatchlist(); renderHead(); }
+}
+async function unwatch(symbol) {
+  try {
+    await api(`/api/watchlist/${encodeURIComponent(symbol)}`, { method: 'DELETE' });
+    toast(`Removed ${shortSym(symbol)} from your watchlist`);
+    await reloadWatch();
+  } catch (e) { alert(e.message); }
+}
+
+$('#watchAdd').addEventListener('submit', async e => {
+  e.preventDefault();
+  const inp = $('#watchSym'), s = inp.value.trim(), btn = $('#watchAdd button[type=submit]');
+  if (!s) { inp.focus(); return; }
+  btn.disabled = true;
+  $('#watchErr').textContent = '';
+  try {
+    const r = await api('/api/watchlist', { method: 'POST', body: { symbol: s, market: state.watchMarket } });
+    inp.value = '';
+    toast(`Watching ${r.display_symbol}`);
+    await reloadWatch();
+  } catch (err) {
+    $('#watchErr').textContent = err.message;
+  } finally { btn.disabled = false; }
+});
+
+/* ============================================================ symbol suggestions */
+function attachSuggest(input, box, { bist, onPick }) {
+  let hl = -1, results = [], dismissed = false;
+  const search = debounce(async () => {
+    const q = input.value.trim();
+    if (!q || dismissed) { box.hidden = true; return; }
+    let found = [];
+    try { found = (await api(`/api/search?q=${encodeURIComponent(q)}`)).results; } catch { found = []; }
+    if (input.value.trim() !== q) return;
+    const b = bist();
+    found.sort((x, y) => (b ? (y.symbol.endsWith('.IS') - x.symbol.endsWith('.IS')) : (x.symbol.includes('.') - y.symbol.includes('.'))));
+    results = found.slice(0, 7);
+    hl = -1;
+    box.innerHTML = results.map((r, i) => `<button type="button" data-i="${i}"><b>${esc(r.symbol)}</b><span class="nm2">${esc(r.name)}</span><span class="ex">${esc(r.exchange)}</span></button>`).join('');
+    box.hidden = !results.length || dismissed || document.activeElement !== input;
+  }, 250);
+  const pick = i => { const r = results[i]; if (!r) return; box.hidden = true; onPick(r); };
+  box.addEventListener('mousedown', e => { const b = e.target.closest('button'); if (b) { e.preventDefault(); pick(+b.dataset.i); } });
+  input.addEventListener('input', () => { dismissed = false; search(); });
+  input.addEventListener('keydown', e => {
+    if (e.key === 'Escape' || e.key === 'Enter') dismissed = true;   // a pending search must not reopen the list
+    if (box.hidden) return;
+    const btns = $$('button', box);
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      hl = (hl + (e.key === 'ArrowDown' ? 1 : -1) + btns.length) % btns.length;
+      btns.forEach((b, i) => b.classList.toggle('hl', i === hl));
+    } else if (e.key === 'Enter' && hl >= 0) { e.preventDefault(); pick(hl); }
+    else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); box.hidden = true; }
+  });
+  input.addEventListener('blur', () => setTimeout(() => { box.hidden = true; }, 120));
+}
+
+attachSuggest($('#watchSym'), $('#watchSug'), {
+  bist: () => state.watchMarket === 'BIST',
+  onPick: r => {
+    const b = r.symbol.endsWith('.IS');
+    if (b !== (state.watchMarket === 'BIST')) { state.watchMarket = b ? 'BIST' : 'US'; prefs.set('watchMarket', state.watchMarket); buildWatchMarket(); }
+    $('#watchSym').value = b ? shortSym(r.symbol) : r.symbol;
+  },
+});
+
+/* ============================================================ transactions view */
+function renderTxns() {
+  const q = ($('#txnSearch').value || '').trim().toLowerCase();
+  const list = (state.txns || []).filter(t => !q || [t.display_symbol, t.name, t.notes, t.account_name].join(' ').toLowerCase().includes(q));
+  const t = $('#txnTable');
+  renderHead();
+  if (!state.txns || !state.txns.length) {
+    t.innerHTML = `<tbody><tr><td class="l" style="border:0;white-space:normal"><div class="empty">${icon('txns', 'i big-i')}
+      <h3>No transactions yet</h3><div>Use <b>Add holdings</b> to type in what each account holds today, or <b>Add transaction</b> for a single buy, sale or dividend.</div></div></td></tr></tbody>`;
+    return;
+  }
+  if (PHONE) {
+    t.innerHTML = `<tbody>${list.map(x => {
+      const ccy = x.currency || (x.symbol.endsWith('.IS') ? 'TRY' : 'USD'), cash = x.type === 'DIVIDEND';
+      const total = cash ? x.amount : x.type === 'BUY' ? x.shares * x.price + x.fees : x.shares * x.price - x.fees;
+      return `<tr><td class="l">${stockCell({ symbol: x.symbol, display_symbol: x.display_symbol }, `${fmtDate(x.date)} · ${x.account_name}`, ` <span class="badge ${x.type.toLowerCase()}">${x.type}</span>`)}</td>
+        <td><div class="cm">${money(total, ccy, { dp: 0 })}</div>${cash ? '' : `<div class="cs">${state.blind ? '' : num(x.shares) + ' × '}${price(x.price, ccy)}</div>`}</td></tr>`;
+    }).join('') || '<tr><td class="l muted">No matches.</td></tr>'}</tbody>`;
+    return;
+  }
+  t.innerHTML = `
+    <thead><tr><th class="l">Date</th><th class="l">Stock · account</th><th class="l">Type</th><th>Shares</th><th>Price</th><th>Total</th><th class="l">Notes</th><th></th></tr></thead>
+    <tbody>${list.map(x => {
+      const ccy = x.currency || (x.symbol.endsWith('.IS') ? 'TRY' : 'USD');
+      const total = x.type === 'DIVIDEND' ? x.amount : x.type === 'BUY' ? x.shares * x.price + x.fees : x.shares * x.price - x.fees;
+      return `<tr>
+        <td class="l">${fmtDate(x.date)}</td>
+        <td class="l" title="${esc(x.name)}">${stockCell({ symbol: x.symbol, display_symbol: x.display_symbol }, x.account_name)}</td>
+        <td class="l"><span class="badge ${x.type.toLowerCase()}">${x.type}</span></td>
+        <td>${x.type === 'DIVIDEND' ? '' : qty(x.shares)}</td>
+        <td>${x.type === 'DIVIDEND' ? '' : price(x.price, ccy)}</td>
+        <td><div class="cm">${money(total, ccy)}</div>${x.fees ? `<div class="cs">fees ${money(x.fees, ccy, { dp: 2 })}</div>` : ''}</td>
+        <td class="l faint notes">${esc(x.notes)}${x.split_adjusted ? ' <span class="badge" title="Entered already adjusted for later splits">adj</span>' : ''}</td>
+        <td><span class="row-actions"><button class="link-btn" data-edit="${x.id}">Edit</button><button class="link-btn danger" data-del="${x.id}">Delete</button></span></td>
+      </tr>`;
+    }).join('') || `<tr><td class="l muted" colspan="8">No matches.</td></tr>`}</tbody>`;
+  const byId = Object.fromEntries(state.txns.map(x => [x.id, x]));
+  $$('#txnTable [data-edit]').forEach(b => b.addEventListener('click', () => txnForm(byId[b.dataset.edit])));
+  $$('#txnTable [data-del]').forEach(b => b.addEventListener('click', () => deleteTxn(byId[b.dataset.del])));
+}
+$('#txnSearch').addEventListener('input', debounce(renderTxns, 120));
+
+async function deleteTxn(t, after) {
+  if (!confirm(`Delete this ${t.type.toLowerCase()} of ${shortSym(t.symbol)} on ${fmtDate(t.date)}? This can't be undone.`)) return;
+  try {
+    await api(`/api/transactions/${t.id}`, { method: 'DELETE' });
+    toast('Transaction deleted');
+    await refreshAll();
+    if (after) after();
+  } catch (e) { alert(e.message); }
+}
+
+/* ============================================================ accounts view */
+function renderAccounts() {
+  const c = state.currency, B = state.blind;
+  const list = (state.data && state.data.by_account) || [];
+  const grid = $('#acctGrid');
+  if (!list.length) {
+    grid.innerHTML = `<div class="card onboard" style="grid-column:1/-1">${icon('accounts', 'i big-i')}<h2>No accounts yet</h2>
+      <p>Add each brokerage account you hold stocks in: your US brokers and your Borsa Istanbul brokers.</p>
+      <button class="btn primary" data-action="add-account">${icon('plus')}Add account</button></div>`;
+    return;
+  }
+  grid.innerHTML = list.map(a => {
+    const tr = a.market === 'BIST';
+    const realizedPct = a.sold_cost > 1e-9 ? a.realized / a.sold_cost : null;
+    return `
+    <div class="card acct" data-id="${a.id}">
+      <div class="acct-top">
+        <div class="avatar${tr ? ' tr' : ''}" aria-hidden="true">${tr ? 'TR' : 'US'}</div>
+        <div style="min-width:0"><h3>${esc(a.name)}</h3><div class="sub">${esc([a.broker, tr ? 'Borsa Istanbul' : 'US stocks'].filter(Boolean).join(' · '))}</div></div>
+      </div>
+      <div class="value">${B ? `<span class="${tone(a.unrealized_pct)}">${pct(a.unrealized_pct)}</span>` : money(a.value, c, { dp: 0 })}</div>
+      <div>${B ? '<span class="muted">profit on current holdings</span>'
+               : `${pill(a.unrealized_pct)} <span class="${tone(a.unrealized)}">${money(a.unrealized, c, { sign: true, dp: 0 })}</span>`}</div>
+      <div class="stats-line">
+        <span>${a.holdings} ${a.holdings === 1 ? 'holding' : 'holdings'}</span>
+        <span>${pct(a.weight, { sign: false, dp: 1 })} of portfolio</span>
+        ${realizedPct != null ? `<span>Realized ${B ? pct(realizedPct) : money(a.realized, c, { sign: true, dp: 0 })}</span>` : ''}
+      </div>
+      <div class="foot">
+        <button class="link-btn" data-hold="${a.id}">Add holdings</button>
+        <button class="link-btn" data-edit="${a.id}">Edit</button>
+        <button class="link-btn danger" data-del="${a.id}">Delete</button>
+      </div>
+    </div>`;
+  }).join('');
+  $$('#acctGrid .acct').forEach(card => card.addEventListener('click', e => {
+    const id = card.dataset.id;
+    const acct = accounts().find(a => String(a.id) === id);
+    if (e.target.closest('[data-edit]')) return accountForm(acct);
+    if (e.target.closest('[data-del]')) return deleteAccount(acct);
+    if (e.target.closest('[data-hold]')) return holdingsForm(id);
+    state.account = id;
+    showView('overview');
+  }));
+}
+
+async function deleteAccount(acct) {
+  const n = (await api(`/api/transactions?account=${acct.id}`)).transactions.length;
+  if (!confirm(`Delete the account "${acct.name}"${n ? ` and its ${n} transaction${n === 1 ? '' : 's'}` : ''}? This can't be undone.\n\nTip: Backup (CSV) on the Transactions page saves a copy first.`)) return;
+  try {
+    await api(`/api/accounts/${acct.id}`, { method: 'DELETE' });
+    toast('Account deleted');
+    refreshAll();
+  } catch (e) { alert(e.message); }
+}
+
+/* ---------- iPhone: hand over the key and the holdings */
+async function checkPhone() {
+  if (PHONE) return;
+  try { $('#phoneStale').hidden = !(await api('/api/phone')).changed; } catch { /* not important enough to interrupt */ }
+}
+async function phonePanel() {
+  let p;
+  try { p = await api('/api/phone'); } catch (e) { alert(e.message); return; }
+  const link = (url, text) => `<a href="${esc(url)}" target="_blank" rel="noopener">${text}</a>`;
+  const draw = () => {
+    const when = p.sent_at ? new Date(p.sent_at).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : null;
+    openModal(`
+      <div class="modal-head"><div><h2>iPhone</h2><div class="sub">See your portfolio on your phone, with prices that update even when this Mac is off.</div></div>
+        <button class="close-x" data-close aria-label="Close">×</button></div>
+      <div class="modal-body phone-steps">
+        <h3>Send your holdings</h3>
+        <div class="note">${!when ? 'Not sent yet.' : p.changed ? `<b>Your holdings changed</b> since you last copied them (${esc(when)}).` : `You last copied them ${esc(when)}. Nothing has changed since.`}</div>
+        <ol>
+          <li><button class="btn ${p.changed || !when ? 'primary' : ''}" data-copy="holdings">Copy holdings</button></li>
+          <li>Open ${link(p.secret_url, 'your private box on GitHub')}. Paste them as the value of the secret named <b>PORTFOLIO</b> and save.</li>
+          <li>Open ${link(p.run_url, 'the price updater')} and press <b>Run workflow</b>, or wait for its next run.</li>
+        </ol>
+        <h3>Open it on the phone</h3>
+        <ol>
+          <li>In Safari on your iPhone, open <b>${esc(p.app_url.replace('https://', ''))}</b></li>
+          <li>Tap <b>Share</b> (in the menu beside the address), then <b>View More › Add to Home Screen</b>. Open it from there.</li>
+          <li>Enter this key, once: <div class="phone-key"><code>${esc(p.key)}</code><button class="btn" data-copy="key">Copy key</button></div></li>
+        </ol>
+        <div class="note">Your holdings are only published encrypted. Anyone with this key can read them, so don't share it.</div>
+      </div>
+      <div class="modal-foot"><button class="btn primary" data-close>Done</button></div>`);
+    $$('#modalBody [data-copy]').forEach(b => b.addEventListener('click', async () => {
+      try {
+        p = await api('/api/phone/copy', { method: 'POST', body: { what: b.dataset.copy } });
+        draw();
+        checkPhone();
+        toast(b.dataset.copy === 'key' ? 'Key copied' : 'Holdings copied. Now paste them on GitHub');
+      } catch (e) { alert(e.message); }
+    }));
+  };
+  draw();
+}
+
+function accountForm(acct) {
+  const a = acct || { name: '', broker: '', market: 'US', notes: '' };
+  openModal(`
+    <form id="acctForm">
+      <div class="modal-head"><h2>${acct ? 'Edit account' : 'Add account'}</h2><button type="button" class="close-x" data-close aria-label="Close">×</button></div>
+      <div class="modal-body">
+        <div class="form">
+          <div class="field full"><label for="aName">Account name</label><input id="aName" type="text" required value="${esc(a.name)}" placeholder="e.g. Interactive Brokers, Midas"></div>
+          <div class="field"><label for="aBroker">Broker (optional)</label><input id="aBroker" type="text" value="${esc(a.broker)}"></div>
+          <div class="field"><label for="aMarket">Market</label>
+            <select id="aMarket" class="input">
+              <option value="US" ${a.market === 'US' ? 'selected' : ''}>US stocks (NYSE, Nasdaq)</option>
+              <option value="BIST" ${a.market === 'BIST' ? 'selected' : ''}>Borsa Istanbul</option>
+            </select>
+            <div class="hint">For Borsa Istanbul you can type tickers like THYAO.</div>
+          </div>
+          <div class="field full"><label for="aNotes">Notes (optional)</label><input id="aNotes" type="text" value="${esc(a.notes)}"></div>
+        </div>
+        <div class="form-error" id="aErr"></div>
+      </div>
+      <div class="modal-foot"><button type="button" class="btn" data-close>Cancel</button><button class="btn primary" type="submit">${acct ? 'Save' : 'Add account'}</button></div>
+    </form>`);
+  $('#aName').focus();
+  $('#acctForm').addEventListener('submit', async e => {
+    e.preventDefault();
+    const body = { name: $('#aName').value, broker: $('#aBroker').value, market: $('#aMarket').value, notes: $('#aNotes').value };
+    try {
+      const saved = await api(acct ? `/api/accounts/${acct.id}` : '/api/accounts', { method: acct ? 'PUT' : 'POST', body });
+      closeModal();
+      toast(acct ? 'Account saved' : `Added ${body.name}`);
+      await refreshAll();
+      if (!acct) holdingsForm(saved.id);
+    } catch (err) { $('#aErr').textContent = err.message; }
+  });
+}
+
+/* ============================================================ transaction form */
+function txnForm(t, preset = {}) {
+  const accts = accounts();
+  if (!accts.length) { toast('Add an account first'); accountForm(null); return; }
+  const editing = !!(t && t.id);
+  const acctId = String((t && t.account_id) || preset.account_id || defaultAccountId());
+  const acctOf = id => accts.find(a => String(a.id) === String(id));
+  const v = t || { type: 'BUY', date: todayISO(), shares: '', price: '', fees: '', amount: '', split_adjusted: 0, notes: '' };
+  const startSym = t ? t.symbol : (preset.symbol || '');
+  const symForInput = s => (acctOf($('#tAcct') ? $('#tAcct').value : acctId)?.market === 'BIST' ? shortSym(s) : s);
+  let type = v.type, quote = null;
+
+  openModal(`
+    <form id="txnForm" autocomplete="off">
+      <div class="modal-head"><h2>${editing ? 'Edit transaction' : 'Add transaction'}</h2><button type="button" class="close-x" data-close aria-label="Close">×</button></div>
+      <div class="modal-body">
+        <div class="form">
+          <div class="field full"><div class="seg" id="tType"></div></div>
+          <div class="field"><label for="tAcct">Account</label>
+            <select id="tAcct" class="input">${accts.map(a => `<option value="${a.id}" ${String(a.id) === acctId ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}</select></div>
+          <div class="field suggest"><label for="tSym">Stock symbol</label>
+            <input id="tSym" type="text" required spellcheck="false" autocapitalize="characters">
+            <div class="suggest-list" id="tSug" hidden></div>
+            <div class="hint" id="tSymHint"></div></div>
+          <div class="field"><label for="tDate">Date</label><input id="tDate" type="date" required max="${todayISO()}" value="${esc(v.date)}"></div>
+          <div class="field buysell"><label for="tShares">Shares</label><input id="tShares" type="text" inputmode="decimal" value="${v.shares === '' ? '' : num(v.shares, 8)}"></div>
+          <div class="field buysell"><label for="tPrice">Price per share <span class="ccy"></span></label><input id="tPrice" type="text" inputmode="decimal" value="${v.price === '' ? '' : v.price}">
+            <div class="hint" id="tPriceHint"></div></div>
+          <div class="field buysell"><label for="tFees">Fees &amp; commission <span class="ccy"></span></label><input id="tFees" type="text" inputmode="decimal" value="${v.fees ? v.fees : ''}" placeholder="0"></div>
+          <div class="field div"><label for="tAmount">Amount received <span class="ccy"></span></label><input id="tAmount" type="text" inputmode="decimal" value="${v.amount ? v.amount : ''}">
+            <div class="hint">Net of withholding tax, in the stock's currency.</div></div>
+          <div class="field full buysell" id="tSplitBox" hidden>
+            <div class="note warn" id="tSplitNote"></div>
+            <label class="check" style="margin-top:8px"><input type="checkbox" id="tSplitAdj" ${v.split_adjusted ? 'checked' : ''}> My shares and price are already adjusted for these splits (as my broker shows them today)</label>
+          </div>
+          <div class="field full"><label for="tNotes">Notes (optional)</label><input id="tNotes" type="text" value="${esc(v.notes)}"></div>
+          <div class="full total-line" id="tTotal"></div>
+        </div>
+        <div class="form-error" id="tErr"></div>
+      </div>
+      <div class="modal-foot"><button type="button" class="btn" data-close>Cancel</button><button class="btn primary" type="submit" id="tSave">${editing ? 'Save' : 'Add'}</button></div>
+    </form>`);
+
+  const symInput = $('#tSym');
+  symInput.value = symForInput(startSym);
+  const ccyLabel = () => (quote ? quote.currency : (acctOf($('#tAcct').value)?.market === 'BIST' ? 'TRY' : 'USD'));
+
+  function setType(x) {
+    type = x;
+    seg($('#tType'), [['BUY', 'Buy'], ['SELL', 'Sell'], ['DIVIDEND', 'Dividend']], type, setType);
+    $$('#txnForm .buysell').forEach(el => { el.hidden = type === 'DIVIDEND' || (el.id === 'tSplitBox' && !splitFactor()); });
+    $$('#txnForm .div').forEach(el => { el.hidden = type !== 'DIVIDEND'; });
+    updateTotal();
+  }
+  const splitFactor = () => (quote && quote.close_on_date && Math.abs(quote.close_on_date.split_factor - 1) > 1e-9 ? quote.close_on_date.split_factor : 0);
+  function updateHints() {
+    const m = acctOf($('#tAcct').value)?.market;
+    $('#tSymHint').textContent = quote ? `${quote.name} · ${quote.exchange} · ${quote.currency}` : (m === 'BIST' ? 'Ticker only, e.g. THYAO, ASELS' : 'e.g. AAPL, MSFT, VOO');
+    $$('#txnForm .ccy').forEach(el => { el.textContent = `(${CCY_SYMBOL[ccyLabel()] || ccyLabel()})`; });
+    const ph = $('#tPriceHint');
+    if (quote && quote.close_on_date) {
+      const cd = quote.close_on_date;
+      ph.innerHTML = `Closing price on ${fmtDate(cd.date)}: ${price(cd.close, quote.currency)} <button type="button" class="link-btn" id="tUseClose">Use</button>`;
+      $('#tUseClose').onclick = () => { $('#tPrice').value = +cd.close.toFixed(4); updateTotal(); };
+    } else ph.textContent = '';
+    const f = splitFactor();
+    $('#tSplitBox').hidden = !f || type === 'DIVIDEND';
+    if (f) $('#tSplitNote').innerHTML = `${esc(shortSym(quote.symbol))} has had stock splits or bonus issues since this date: every share then is <b>${num(f)}</b> shares today. Enter the shares and price as they were on the trade date and the app converts them. If you're copying today's adjusted numbers from your broker, tick the box.`;
+  }
+  function updateTotal() {
+    const n = s => parseFloat(String(s).replace(',', '.')) || 0;
+    const c = ccyLabel();
+    if (type === 'DIVIDEND') { $('#tTotal').innerHTML = ''; return; }
+    const sh = n($('#tShares').value), p = n($('#tPrice').value), f = n($('#tFees').value);
+    if (!sh || !p) { $('#tTotal').innerHTML = ''; return; }
+    const tot = type === 'BUY' ? sh * p + f : sh * p - f;
+    $('#tTotal').innerHTML = `${type === 'BUY' ? 'Total cost' : 'Proceeds'}: <b>${money(tot, c, { dp: 2, always: true })}</b>`;
+  }
+  const lookup = debounce(async () => {
+    const s = symInput.value.trim();
+    if (!s) { quote = null; updateHints(); return; }
+    try {
+      quote = await api(`/api/quote?symbol=${encodeURIComponent(s)}&account=${$('#tAcct').value}&date=${$('#tDate').value || ''}`);
+      $('#tErr').textContent = '';
+    } catch (e) { quote = null; $('#tErr').textContent = e.message; }
+    updateHints(); updateTotal();
+  }, 350);
+
+  attachSuggest(symInput, $('#tSug'), {
+    bist: () => acctOf($('#tAcct').value)?.market === 'BIST',
+    onPick: r => { symInput.value = symForInput(r.symbol); lookup(); },
+  });
+  symInput.addEventListener('input', () => { quote = null; });
+  symInput.addEventListener('blur', () => lookup());
+  $('#tAcct').addEventListener('change', () => { quote = null; updateHints(); if (symInput.value) lookup(); });
+  $('#tDate').addEventListener('change', lookup);
+  ['#tShares', '#tPrice', '#tFees'].forEach(s => $(s).addEventListener('input', updateTotal));
+
+  setType(type);
+  updateHints();
+  if (symInput.value) lookup(); else symInput.focus();
+
+  $('#txnForm').addEventListener('submit', async e => {
+    e.preventDefault();
+    const body = {
+      account_id: +$('#tAcct').value, type, symbol: symInput.value, date: $('#tDate').value,
+      shares: $('#tShares').value, price: $('#tPrice').value, fees: $('#tFees').value, amount: $('#tAmount').value,
+      split_adjusted: $('#tSplitAdj').checked && !!splitFactor(), notes: $('#tNotes').value,
+    };
+    $('#tSave').disabled = true;
+    try {
+      const saved = await api(editing ? `/api/transactions/${t.id}` : '/api/transactions', { method: editing ? 'PUT' : 'POST', body });
+      closeModal();
+      toast(editing ? 'Transaction saved' : `Added ${type.toLowerCase()} of ${shortSym(saved.symbol)}`);
+      refreshAll();
+    } catch (err) {
+      $('#tErr').textContent = err.message;
+      $('#tSave').disabled = false;
+    }
+  });
+}
+
+/* ============================================================ quick holdings entry */
+function holdingsForm(presetAccount, presetSymbol) {
+  const accts = accounts();
+  if (!accts.length) { toast('Add an account first'); accountForm(null); return; }
+  const acctId = String(presetAccount || defaultAccountId());
+  openModal(`
+    <form id="hForm" autocomplete="off">
+      <div class="modal-head">
+        <div><h2>Add holdings</h2><div class="sub">Type what your broker shows today, one stock per line.</div></div>
+        <button type="button" class="close-x" data-close aria-label="Close">×</button>
+      </div>
+      <div class="modal-body">
+        <div class="field" style="max-width:280px;margin-bottom:14px"><label for="hAcct">Account</label>
+          <select id="hAcct" class="input">${accts.map(a => `<option value="${a.id}" ${String(a.id) === acctId ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}</select></div>
+        <div class="table-wrap" style="margin:0;padding:0"><table class="entry" id="hTable">
+          <thead><tr><th>Stock</th><th>Shares</th><th>Avg cost per share <span class="ccy"></span></th><th></th></tr></thead>
+          <tbody></tbody>
+        </table></div>
+        <button type="button" class="link-btn" id="hAdd" style="margin-top:4px">+ Add line</button>
+        <div class="note" style="margin-top:12px">
+          <b>Avg cost</b> is the average price you paid per share, in the stock's own currency (₺ for Borsa Istanbul, $ for US stocks), as your broker shows it.
+          Bonus issues and splits are already included in what your broker shows, so nothing is adjusted.
+        </div>
+        <div class="form-error" id="hErr"></div>
+      </div>
+      <div class="modal-foot"><button type="button" class="btn" data-close>Cancel</button><button class="btn primary" type="submit" id="hSave">Save holdings</button></div>
+    </form>`, { wide: true });
+
+  const tbody = $('#hTable tbody');
+  const market = () => accts.find(a => String(a.id) === $('#hAcct').value)?.market;
+  const ccyHint = () => { $('#hTable .ccy').textContent = market() === 'BIST' ? '(₺)' : '($)'; };
+
+  function addRow() {
+    const tr = document.createElement('tr');
+    tr.innerHTML = `
+      <td><input type="text" class="h-sym" placeholder="${market() === 'BIST' ? 'e.g. THYAO' : 'e.g. AAPL'}" spellcheck="false" autocapitalize="characters" aria-label="Stock symbol"><span class="h-status"></span></td>
+      <td><input type="text" class="h-sh" inputmode="decimal" aria-label="Shares"></td>
+      <td><input type="text" class="h-px" inputmode="decimal" aria-label="Average cost per share"></td>
+      <td><button type="button" class="close-x h-del" aria-label="Remove line" title="Remove line">×</button></td>`;
+    tbody.appendChild(tr);
+    return tr;
+  }
+  const rowsEls = () => $$('tr', tbody);
+  const isBlank = tr => $$('input', tr).every(i => !i.value.trim());
+
+  async function lookupRow(tr) {
+    const inp = $('.h-sym', tr), st = $('.h-status', tr);
+    const s = inp.value.trim();
+    if (!s) { st.textContent = ''; st.className = 'h-status'; return; }
+    st.textContent = 'Looking up…'; st.className = 'h-status faint';
+    try {
+      const q = await api(`/api/quote?symbol=${encodeURIComponent(s)}&account=${$('#hAcct').value}`);
+      if (inp.value.trim() !== s) return;
+      st.textContent = `${q.name} · now ${price(q.price, q.currency)}`;
+      st.className = 'h-status muted';
+      tr.classList.remove('bad');
+    } catch (err) {
+      if (inp.value.trim() !== s) return;
+      st.textContent = err.message; st.className = 'h-status down';
+    }
+  }
+
+  tbody.addEventListener('input', e => {
+    const tr = e.target.closest('tr');
+    tr.classList.remove('bad');
+    if (tr === tbody.lastElementChild && !isBlank(tr)) addRow();   // always keep one empty line at the end
+  });
+  tbody.addEventListener('change', e => { if (e.target.classList.contains('h-sym')) lookupRow(e.target.closest('tr')); });
+  tbody.addEventListener('click', e => {
+    if (!e.target.closest('.h-del')) return;
+    e.target.closest('tr').remove();
+    if (!rowsEls().length || !isBlank(tbody.lastElementChild)) addRow();
+  });
+  $('#hAdd').onclick = () => $('.h-sym', addRow()).focus();
+  $('#hAcct').addEventListener('change', () => {
+    ccyHint();
+    rowsEls().forEach(tr => { $('.h-sym', tr).placeholder = market() === 'BIST' ? 'e.g. THYAO' : 'e.g. AAPL'; if ($('.h-sym', tr).value.trim()) lookupRow(tr); });
+  });
+
+  for (let i = 0; i < 4; i++) addRow();
+  ccyHint();
+  if (presetSymbol) {
+    const tr = rowsEls()[0];
+    $('.h-sym', tr).value = market() === 'BIST' ? shortSym(presetSymbol) : presetSymbol;
+    lookupRow(tr);
+    $('.h-sh', tr).focus();
+  } else {
+    $('.h-sym', tbody).focus();
+  }
+
+  $('#hForm').addEventListener('submit', async e => {
+    e.preventDefault();
+    const trs = rowsEls();
+    const rows = trs.map(tr => ({ symbol: $('.h-sym', tr).value, shares: $('.h-sh', tr).value, price: $('.h-px', tr).value }));
+    $('#hErr').textContent = '';
+    $('#hSave').disabled = true;
+    try {
+      const r = await api('/api/holdings', { method: 'POST', body: { account_id: +$('#hAcct').value, rows } });
+      if (!r.ok) {
+        const bad = Object.entries(r.errors);
+        for (const [i, msg] of bad) {
+          const tr = trs[+i]; tr.classList.add('bad');
+          const st = $('.h-status', tr); st.textContent = msg; st.className = 'h-status down';
+        }
+        $('#hErr').textContent = `Fix the ${bad.length === 1 ? 'highlighted line' : bad.length + ' highlighted lines'}. Nothing has been saved yet.`;
+        return;
+      }
+      closeModal();
+      toast(`Added ${r.added} holding${r.added === 1 ? '' : 's'} to ${r.account}`);
+      refreshAll();
+    } catch (err) {
+      $('#hErr').textContent = err.message;
+    } finally {
+      if ($('#hSave')) $('#hSave').disabled = false;
+    }
+  });
+}
+
+/* ============================================================ start */
+applyBlind();
+buildWatchMarket();
+showView(state.view);

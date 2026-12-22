@@ -1,0 +1,71 @@
+/* iPhone version: a read-only view of the Mac app, sized for a phone and its safe areas */
+.phone { -webkit-text-size-adjust: 100%; }
+.phone body { -webkit-tap-highlight-color: transparent; }
+
+/* everything that changes data lives in the Mac app */
+.phone [data-action], .phone .row-actions, .phone .watch-add, .phone [data-unwatch], .phone #view-accounts .toolbar,
+.phone .acct .foot, .phone #groupSeg, .phone a[href="/api/export.csv"] { display: none; }
+/* watchlist: stock, price and the 3-month line; tap a stock for the rest */
+.phone #watchTable :is(th, td):is(:nth-child(3), :nth-child(4), :nth-child(5), :nth-child(7), :nth-child(8)) { display: none; }
+
+/* tapping an account on the Accounts tab opens it, so the account menu isn't needed */
+.phone #accountFilter { display: none; }
+
+@media (max-width: 760px) {
+  .phone .page-head { padding: calc(12px + env(safe-area-inset-top)) 16px 10px; gap: 10px; }
+  .phone .page-head > div:first-child { padding-right: 88px; }
+  .phone #blindBtn, .phone #refreshBtn { position: absolute; top: calc(12px + env(safe-area-inset-top)); width: 38px; height: 38px; }
+  .phone #blindBtn { right: 60px; }
+  .phone #refreshBtn { right: 16px; }
+  .phone .filters { justify-content: space-between; flex-wrap: nowrap; gap: 6px; }
+  .phone .filters .seg button { padding-left: 10px; padding-right: 10px; }
+
+  .phone .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin-bottom: 14px; }
+  .phone .stat { padding: 13px 14px; }
+  .phone .stat .value { font-size: 21px; margin: 4px 0; }
+  .phone .stat .meta { font-size: 12px; }
+  .phone .stat .pill + span { display: none; }
+  .phone .card-head { gap: 8px; }
+  .phone .card-head .sub { display: none; }
+  .phone .page-sub { flex-wrap: nowrap; white-space: nowrap; overflow: hidden; }
+  .phone .nm { max-width: 100%; }
+  .phone table.data :is(th, td) { padding-left: 4px; padding-right: 4px; }
+  .phone table.data :is(th, td):first-child { padding-left: 0; }
+  .phone table.data :is(th, td):last-child { padding-right: 0; }
+  .phone .card.flush { padding: 4px 16px; }
+  .phone .card.flush table.data td:first-child { padding-left: 0; }
+  .phone .card.flush table.data td:last-child { padding-right: 0; }
+  .phone #txnTable, .phone #watchTable { table-layout: fixed; }
+  .phone #txnTable td:last-child:not(:first-child) { width: 34%; }
+  .phone #watchTable th:nth-child(2) { width: 92px; }
+  .phone #watchTable th:nth-child(6) { width: 92px; }
+  .phone #watchTable .spark { width: 80px; height: auto; }
+  .phone #watchTable .tag { display: none; }
+  .phone #modalBody table.data { font-size: 12.5px; }
+  .phone #modalBody table.data :is(th, td):is(:nth-child(2), :nth-child(6), :nth-child(7), :nth-child(8)) { display: none; }   /* account, fees, notes, edit */
+  .phone .page-sub .tag { display: none; }      /* the blue eye button already says it */
+  .phone #toast { bottom: calc(76px + env(safe-area-inset-bottom)); }
+
+  .phone .sidebar { height: calc(60px + env(safe-area-inset-bottom)); padding-bottom: calc(6px + env(safe-area-inset-bottom)); }
+  .phone .content { padding-bottom: calc(70px + env(safe-area-inset-bottom)); }
+  .phone main { padding-bottom: 20px; }
+  .phone select, .phone input { font-size: 16px; }     /* smaller text makes iOS zoom in on tap */
+}
+
+#lock { position: fixed; inset: 0; z-index: 100; overflow: auto; display: grid; place-items: center; background: var(--bg);
+  padding: calc(24px + env(safe-area-inset-top)) 24px calc(24px + env(safe-area-inset-bottom)); }
+#lock[hidden] { display: none; }
+.lock-card { width: 100%; max-width: 360px; text-align: center; }
+.lock-card img { border-radius: 17px; }
+.lock-card h1 { font-size: 22px; margin: 18px 0 8px; }
+.lock-card p { color: var(--ink-2); margin: 0 0 20px; line-height: 1.5; }
+.lock-card ol { text-align: left; color: var(--ink-2); line-height: 1.6; padding-left: 22px; margin: 0 0 22px; }
+.lock-card li + li { margin-top: 8px; }
+.lock-card input { width: 100%; box-sizing: border-box; font: 500 16px ui-monospace, Menlo, monospace; text-align: center; padding: 13px 8px;
+  border: 1px solid var(--axis); border-radius: 12px; background: var(--surface); color: var(--ink); }
+.lock-card input::placeholder { font-size: 13px; color: var(--ink-3); }
+.lock-card .form-error { min-height: 20px; margin: 10px 0; }
+.lock-card .btn { width: 100%; justify-content: center; padding: 13px; font-size: 16px; height: auto; }
+
+.phone-info { margin-top: 16px; }
+.phone-info p { color: var(--ink-2); margin: 8px 0; line-height: 1.5; }

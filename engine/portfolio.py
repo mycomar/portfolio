@@ -6,20 +6,35 @@ day it happened, so profit in USD for a Borsa Istanbul stock includes the
 lira's move against the dollar.
 """
 import bisect
+import calendar
 import datetime as dt
 
-from market import FX, MarketData, MarketError, fx_symbol, today
+from market import FUND, FX, MarketData, MarketError, fx_symbol, is_fund, today
 
 TYPE_ORDER = {"BUY": 0, "DIVIDEND": 1, "SELL": 2}
 EPS = 1e-7
 RANGES = {"1M": 31, "3M": 92, "6M": 183, "1Y": 365, "3Y": 1096, "5Y": 1827}
 
 
+# What the Returns page compares with
+COMPARE = [("GC=F", "Gold"), ("XU100.IS", "BIST 100"), ("^GSPC", "S&P 500")]
+PERIODS = ("1W", "1M", "3M", "YTD", "1Y")
+
+
 def display_symbol(sym):
-    return sym[:-3] if sym.endswith(".IS") else sym
+    for end in (".IS", FUND):
+        if sym.endswith(end):
+            return sym[:-len(end)]
+    return sym
+
+
+def home_currency(sym):
+    return "TRY" if sym.endswith(".IS") or is_fund(sym) else "USD"
 
 
 def market_label(sym, exchange=""):
+    if is_fund(sym):
+        return "Funds"
     if sym.endswith(".IS"):
         return "Borsa Istanbul"
     if "." not in sym:
@@ -38,7 +53,23 @@ def scope_ids(account_id):
     return {account_id}
 
 
-def load_txns(conn, account_id=None, symbol=None):
+def scope(conn, what):
+    """What a view covers, as arguments for the functions below: "" for everything, an account's id, "US" or "BIST" for
+    that market's stocks in every account, "FUND" for the funds in every account."""
+    if what == "FUND":
+        return {"account_id": None, "kind": "fund"}
+    if what in ("US", "BIST"):
+        ids = [r[0] for r in conn.execute("SELECT id FROM accounts WHERE market=?", (what,))]
+        return {"account_id": ids, "kind": "stock"}
+    return {"account_id": what if isinstance(what, int) else None, "kind": None}
+
+
+def of_kind(symbol, kind):
+    """kind: None for everything, "stock" for all but funds, "fund" for only funds."""
+    return kind is None or is_fund(symbol) == (kind == "fund")
+
+
+def load_txns(conn, account_id=None, symbol=None, kind=None):
     sql = ("SELECT t.*, a.name AS account_name FROM transactions t "
            "JOIN accounts a ON a.id = t.account_id WHERE 1=1")
     args = []
@@ -49,7 +80,7 @@ def load_txns(conn, account_id=None, symbol=None):
     if symbol:
         sql += " AND t.symbol = ?"
         args.append(symbol)
-    rows = [dict(r) for r in conn.execute(sql, args)]
+    rows = [dict(r) for r in conn.execute(sql, args) if of_kind(r["symbol"], kind)]
     rows.sort(key=lambda t: (t["date"], TYPE_ORDER[t["type"]], t["id"]))
     return rows
 
@@ -163,7 +194,7 @@ def prepare(conn, txns, display_ccy, force=False, history_from=None):
     sym_ccy = {}
     for s in symbols:
         q = quotes.get(s)
-        sym_ccy[s] = (q or {}).get("currency") or ("TRY" if s.endswith(".IS") else "USD")
+        sym_ccy[s] = (q or {}).get("currency") or home_currency(s)
     ccys = sorted({"USD", display_ccy, "TRY"} | set(sym_ccy.values()))
     fx_syms = [fx_symbol(c) for c in ccys if c != "USD"]
     fx_quotes = md.quotes(fx_syms, force)
@@ -208,7 +239,7 @@ def _pct(a, b):
     return (a / b) if b and abs(b) > EPS else None
 
 
-def portfolio(conn, display_ccy="USD", account_id=None, force=False):
+def portfolio(conn, display_ccy="USD", account_id=None, force=False, kind=None):
     accounts = [dict(r) for r in conn.execute("SELECT * FROM accounts ORDER BY id")]
     txns = load_txns(conn)
     base = {"currency": display_ccy, "currencies": ["USD", "TRY"], "accounts": accounts,
@@ -239,7 +270,7 @@ def portfolio(conn, display_ccy="USD", account_id=None, force=False):
             "account": acct_name.get(p.account_id, "?"),
             "symbol": p.symbol,
             "display_symbol": display_symbol(p.symbol),
-            "name": q.get("name") or p.symbol,
+            "name": q.get("name") or display_symbol(p.symbol),
             "market": market_label(p.symbol, q.get("exchange", "")),
             "currency": p.currency,
             "shares": p.shares,
@@ -292,7 +323,7 @@ def portfolio(conn, display_ccy="USD", account_id=None, force=False):
         by_account.append(s)
 
     ids = scope_ids(account_id)
-    scoped = [r for r in rows if ids is None or r["account_id"] in ids]
+    scoped = [r for r in rows if (ids is None or r["account_id"] in ids) and of_kind(r["symbol"], kind)]
     open_rows = [finish(dict(r)) for r in scoped if r["shares"] > EPS]
     total = sum(r["value"] for r in open_rows)
     for r in open_rows:
@@ -369,8 +400,8 @@ def range_start(rng, first_date):
     return max(s.isoformat(), first_date)
 
 
-def history(conn, display_ccy="USD", account_id=None, rng="1Y"):
-    txns = load_txns(conn, account_id=account_id)
+def history(conn, display_ccy="USD", account_id=None, rng="1Y", kind=None):
+    txns = load_txns(conn, account_id=account_id, kind=kind)
     empty = {"currency": display_ccy, "dates": [], "value": [], "cost": [], "pl": [], "period": None}
     if not txns:
         return empty
@@ -444,6 +475,68 @@ def history(conn, display_ccy="USD", account_id=None, rng="1Y"):
     return res
 
 
+def period_start(period, day=None):
+    """The day whose closing price a period is measured from."""
+    d = day or dt.date.today()
+    if period == "YTD":
+        return dt.date(d.year - 1, 12, 31)
+    if period == "1W":
+        return d - dt.timedelta(days=7)
+    y, m = divmod(d.year * 12 + d.month - 1 - {"1M": 1, "3M": 3, "1Y": 12}[period], 12)
+    return dt.date(y, m + 1, min(d.day, calendar.monthrange(y, m + 1)[1]))
+
+
+def _close_at(hist, start):
+    """Closing price on that day, or the last one before it. None when it wasn't traded yet."""
+    dates, closes = hist
+    i = bisect.bisect_right(dates, start.isoformat()) - 1
+    if i >= 0:
+        return closes[i]
+    if dates and dates[0] <= (start + dt.timedelta(days=7)).isoformat():
+        return closes[0]           # e.g. a year of prices that starts just after a holiday
+    return None
+
+
+def returns(conn, display_ccy="USD"):
+    """How much each holding, and what the page compares with, moved over each period, in the display currency.
+
+    Prices only: dividends aren't counted. The page weighs these by what is held today."""
+    D = display_ccy
+    held = sorted({r[0] for r in conn.execute("SELECT DISTINCT symbol FROM transactions")})
+    md = MarketData(conn)
+    quotes = md.quotes(held + [s for s, _ in COMPARE])
+    ccy = {s: (quotes.get(s) or {}).get("currency") or home_currency(s) for s in held + [s for s, _ in COMPARE]}
+    fx_syms = [fx_symbol(c) for c in sorted({D, "TRY"} | set(ccy.values())) if c != "USD"]
+    fxq = md.quotes(fx_syms)
+    md.ensure_history(list(ccy) + fx_syms, (dt.date.today() - dt.timedelta(days=372)).isoformat())
+    hist = md.history(list(ccy) + fx_syms)
+    starts = {p: period_start(p) for p in PERIODS}
+
+    def per_usd(c, start=None):       # units of a currency per dollar, now or back then
+        if c == "USD":
+            return 1.0
+        s = fx_symbol(c)
+        return _close_at(hist[s], start) if start else (fxq.get(s) or {}).get("price") or (hist[s][1] or [None])[-1]
+
+    def moves(price_now, series, c):
+        out = {}
+        for p, start in starts.items():
+            then, rates = series(start), (per_usd(D), per_usd(c), per_usd(D, start), per_usd(c, start))
+            out[p] = round(price_now / then * rates[0] / rates[1] / (rates[2] / rates[3]) - 1, 6) \
+                if price_now and then and all(rates) else None
+        return out
+
+    def of(s):
+        price = _price({"quotes": quotes}, s, hist[s])[0]
+        return moves(price, lambda start: _close_at(hist[s], start), ccy[s])
+
+    compare = [{"name": name, "returns": of(s)} for s, name in COMPARE]
+    if D != "USD":
+        compare.append({"name": "US dollar", "returns": moves(1.0, lambda start: 1.0, "USD")})
+    return {"currency": D, "starts": {p: d.isoformat() for p, d in starts.items()},
+            "symbols": {s: of(s) for s in held}, "compare": compare, "warnings": md.warnings}
+
+
 def symbol_detail(conn, symbol, display_ccy="USD"):
     txns = load_txns(conn, symbol=symbol)
     one_year_ago = (dt.date.today() - dt.timedelta(days=365)).isoformat()
@@ -464,12 +557,12 @@ def symbol_detail(conn, symbol, display_ccy="USD"):
     return {
         "symbol": symbol,
         "display_symbol": display_symbol(symbol),
-        "name": q.get("name") or symbol,
+        "name": q.get("name") or display_symbol(symbol),
         "exchange": q.get("exchange", ""),
         "currency": ctx["sym_ccy"][symbol],
         "price": q.get("price"),
         "prev_close": q.get("prev_close"),
-        "history": {"dates": hd[i:], "closes": [round(c, 4) for c in hc[i:]]},
+        "history": {"dates": hd[i:], "closes": [round(c, 6) for c in hc[i:]]},
         "splits": [{"date": d, "ratio": r} for d, r in ctx["splits"].get(symbol, [])],
         "transactions": list(reversed(tx_out)),
     }
@@ -484,10 +577,10 @@ def _watch_detail(conn, symbol, since):
     hd, hc = md.history([symbol])[symbol]
     i = max(0, bisect.bisect_left(hd, since) - 1)
     return {
-        "symbol": symbol, "display_symbol": display_symbol(symbol), "name": q.get("name") or symbol,
+        "symbol": symbol, "display_symbol": display_symbol(symbol), "name": q.get("name") or display_symbol(symbol),
         "exchange": q.get("exchange", ""), "currency": q.get("currency") or "USD",
         "price": q.get("price"), "prev_close": q.get("prev_close"),
-        "history": {"dates": hd[i:], "closes": [round(c, 4) for c in hc[i:]]},
+        "history": {"dates": hd[i:], "closes": [round(c, 6) for c in hc[i:]]},
         "splits": [], "transactions": [],
     }
 
@@ -531,13 +624,13 @@ def watchlist(conn):
             spark = [spark[int(n * step)] for n in range(70)] + [spark[-1]]
         items.append({
             "symbol": sym, "display_symbol": display_symbol(sym), "name": q.get("name") or sym,
-            "currency": q.get("currency") or ("TRY" if sym.endswith(".IS") else "USD"),
+            "currency": q.get("currency") or home_currency(sym),
             "market": market_label(sym, q.get("exchange", "")),
             "price": price, "prev_close": prev,
             "day_pct": _pct(price - prev, prev) if price is not None and prev else None,
             "m1_pct": change(30), "m3_pct": change(91), "y1_pct": change(365),
             "low52": min(year) if year else None, "high52": max(year) if year else None,
-            "spark": [round(x, 4) for x in spark],
+            "spark": [round(x, 6) for x in spark],
             "added_at": r["added_at"], "added_price": r["added_price"],
             "since_pct": _pct(price - r["added_price"], r["added_price"]) if price is not None and r["added_price"] else None,
             "held": sym in held,

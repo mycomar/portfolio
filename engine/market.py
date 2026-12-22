@@ -1,11 +1,14 @@
-"""Market data from Yahoo Finance (prices, history, splits, FX), cached in SQLite.
+"""Market data (prices, history, splits, FX), cached in SQLite.
 
-Works for US tickers (AAPL) and Borsa Istanbul tickers (THYAO.IS).
+Stocks come from Yahoo Finance: US tickers (AAPL) and Borsa Istanbul tickers (THYAO.IS).
 FX rates are fetched as USD<CCY>=X, e.g. USDTRY=X (lira per dollar).
+Turkish investment and pension funds come from TEFAS, one price a day in lira. The app writes them as TI2.FON.
 """
 import bisect
 import datetime as dt
 import json
+import re
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -18,6 +21,15 @@ WORKERS = 3               # parallel requests; kept low so Yahoo doesn't throttl
 
 QUOTE_TTL = 120           # seconds before a price is re-fetched (the Refresh button forces it)
 HISTORY_TTL = 6 * 3600    # seconds before daily history/splits are re-fetched
+
+TEFAS = "https://www.tefas.gov.tr/api/funds/"
+TEFAS_UA = "portfolio-tracker (personal use)"
+FUND = ".FON"
+FUND_TTL = 3600           # funds have one price a day, so even the Refresh button doesn't ask more often than this
+FUND_LIST_TTL = 7 * 86400
+FUND_LIST_LOCK = threading.Lock()
+tefas_down = 0.0          # until when TEFAS is taken to be out of reach
+FUND_MONTHS = (1, 3, 6, 12, 36, 60)   # how far back TEFAS can be asked for prices
 
 # Yahoo quotes some markets in minor units (pence, agorot, cents)
 MINOR_UNITS = {"GBp": ("GBP", 100.0), "GBX": ("GBP", 100.0), "ILA": ("ILS", 100.0), "ZAc": ("ZAR", 100.0)}
@@ -33,6 +45,10 @@ def fx_symbol(ccy):
 
 def is_fx(symbol):
     return symbol.endswith("=X")
+
+
+def is_fund(symbol):
+    return symbol.endswith(FUND)
 
 
 def today():
@@ -84,7 +100,82 @@ def _currency(meta):
     return ccy, 1.0
 
 
+# ---------------------------------------------------------------- funds (TEFAS)
+def _tefas(what, body):
+    global tefas_down
+    if time.time() < tefas_down:       # just failed: don't wait again for every fund
+        raise MarketError("could not reach TEFAS")
+    req = urllib.request.Request(TEFAS + what, data=json.dumps(body).encode(), headers={
+        "User-Agent": TEFAS_UA, "Content-Type": "application/json", "Accept": "application/json"})
+    for wait in (2, None):
+        try:
+            with urllib.request.urlopen(req, timeout=20) as resp:
+                return json.loads(resp.read().decode("utf-8")).get("resultList") or []
+        except Exception as e:
+            if wait is None:
+                tefas_down = time.time() + 120
+                raise MarketError("could not reach TEFAS (%s)" % e)
+            time.sleep(wait)
+
+
+KEEP = set("TL ABD USD EUR BIST BYF OKS TCMB S&P QNB HDI TEB HSBC BNP AXA EMAA BV MT MD ING NASDAQ RE PIE".split())
+
+
+def fund_title(name):
+    """TEFAS writes names in capitals: "İŞ PORTFÖY ALTIN FONU" -> "İş Portföy Altın Fonu"."""
+    def word(m):
+        w = m.group(0)
+        if w in KEEP:
+            return w
+        low = w.replace("I", "ı").replace("İ", "i").lower()
+        return low if w in ("VE", "VEYA", "İLE") else w[0] + low[1:]
+    name = re.sub(r"\s*\(H[İI]SSE SENED[İI] YO[ĞG]UN FON\)", "", " ".join((name or "").split()))
+    return re.sub(r"[^\W\d_]+(?:&[^\W\d_]+)?", word, name)
+
+
+def _fund_prices(symbol, months):
+    rows = [r for r in _tefas("fonFiyatBilgiGetir", {"fonKodu": symbol[:-len(FUND)], "dil": "TR", "periyod": months})
+            if r.get("fiyat") and r.get("tarih")]
+    if not rows:
+        raise MarketError("symbol not found")
+    return sorted((r["tarih"][:10], float(r["fiyat"])) for r in rows), fund_title(rows[-1].get("fonUnvan"))
+
+
+def fetch_fund_quote(symbol):
+    prices, name = _fund_prices(symbol, 1)
+    day = dt.datetime.fromisoformat(prices[-1][0]).replace(tzinfo=dt.timezone(dt.timedelta(hours=3)))
+    return {"symbol": symbol, "name": name or symbol[:-len(FUND)], "currency": "TRY", "exchange": "TEFAS",
+            "price": prices[-1][1], "prev_close": prices[-2][1] if len(prices) > 1 else prices[-1][1],
+            "quote_time": int(day.timestamp()), "fetched_at": int(time.time())}
+
+
+def fetch_fund_history(symbol, start_date):
+    days = (dt.date.today() - dt.date.fromisoformat(start_date)).days
+    months = next((m for m in FUND_MONTHS if days <= m * 30.5 + 12), FUND_MONTHS[-1])
+    return _fund_prices(symbol, months)[0], []
+
+
+def fetch_funds():
+    """Every fund: investment funds, pension funds and exchange-traded ones, as [(code, name)]."""
+    def of_type(kind):
+        body = {"dil": "TR", "fonTipi": kind, "islem": 1, "calismaTipi": 2, "getiriOrani": "1"}
+        body.update({"donemGetiri" + p: "1" for p in ("1a", "3a", "6a", "1y", "yb", "3y", "5y")})
+        body.update(dict.fromkeys(("kurucuKodu", "sfonTurKod", "fonTurAciklama", "fonTurKod", "fonGrubu", "basTarih", "bitTarih")))
+        return _tefas("fonGetiriBazliBilgiGetir", body)
+    with ThreadPoolExecutor(max_workers=3) as ex:
+        rows = [r for part in ex.map(of_type, ("YAT", "EMK", "BYF")) for r in part]
+    return sorted({r["fonKodu"]: fund_title(r.get("fonUnvan")) for r in rows if r.get("fonKodu")}.items())
+
+
+def fold(s):
+    """For searching: lower case, and Turkish letters as their plain ones, so "altin" finds "Altın"."""
+    return s.replace("İ", "i").replace("I", "i").lower().translate(str.maketrans("ışğçöüâ", "isgcoua"))
+
+
+# ---------------------------------------------------------------- stocks (Yahoo)
 def fetch_quote(symbol):
+    if is_fund(symbol):
+        return fetch_fund_quote(symbol)
     r = _chart(symbol, {"range": "1d", "interval": "1d"})
     m = r["meta"]
     ccy, div = _currency(m)
@@ -105,6 +196,8 @@ def fetch_quote(symbol):
 
 
 def fetch_history(symbol, start_date):
+    if is_fund(symbol):
+        return fetch_fund_history(symbol, start_date)
     start = dt.date.fromisoformat(start_date) - dt.timedelta(days=10)
     p1 = int(dt.datetime(start.year, start.month, start.day, tzinfo=dt.timezone.utc).timestamp())
     p2 = int(time.time()) + 86400
@@ -167,16 +260,19 @@ class MarketData:
         rows = self._load_quotes(symbols)
         now = time.time()
         stale = [s for s in symbols
-                 if force or s not in rows or not rows[s]["fetched_at"] or now - rows[s]["fetched_at"] > QUOTE_TTL]
+                 if s not in rows or not rows[s]["fetched_at"]
+                 or (now - rows[s]["fetched_at"] > max(FUND_TTL, QUOTE_TTL) if is_fund(s)
+                     else force or now - rows[s]["fetched_at"] > QUOTE_TTL)]
         if stale:
             with ThreadPoolExecutor(max_workers=WORKERS) as ex:
                 results = list(ex.map(lambda s: _safe(fetch_quote, s), stale))
             for sym, res in zip(stale, results):
                 if isinstance(res, Exception):
+                    name = sym[:-len(FUND)] if is_fund(sym) else sym
                     if sym in rows and rows[sym]["price"] is not None:
-                        self.warnings.append("Couldn't refresh %s (%s); showing the last saved price." % (sym, res))
+                        self.warnings.append("Couldn't refresh %s (%s); showing the last saved price." % (name, res))
                     else:
-                        self.warnings.append("No price for %s: %s" % (sym, res))
+                        self.warnings.append("No price for %s: %s" % (name, res))
                     continue
                 self.save_quote(res)
                 rows[sym] = res
@@ -212,8 +308,10 @@ class MarketData:
                  if s not in meta or meta[s]["start_date"] > start_date or now - meta[s]["fetched_at"] > HISTORY_TTL]
         if not stale:
             return
+        # Never replace a longer saved history with a shorter one
+        starts = {s: min(start_date, meta[s]["start_date"]) if s in meta else start_date for s in stale}
         with ThreadPoolExecutor(max_workers=WORKERS) as ex:
-            results = list(ex.map(lambda s: _safe(fetch_history, s, start_date), stale))
+            results = list(ex.map(lambda s: _safe(fetch_history, s, starts[s]), stale))
         for sym, res in zip(stale, results):
             if isinstance(res, Exception):
                 if sym not in meta:
@@ -229,7 +327,7 @@ class MarketData:
             self.conn.execute(
                 "INSERT INTO history_meta(symbol, start_date, fetched_at) VALUES(?,?,?) "
                 "ON CONFLICT(symbol) DO UPDATE SET start_date=excluded.start_date, fetched_at=excluded.fetched_at",
-                (sym, start_date, int(now)))
+                (sym, starts[sym], int(now)))
         self.conn.commit()
 
     def history(self, symbols):
@@ -253,6 +351,30 @@ class MarketData:
                 "SELECT symbol, date, ratio FROM splits WHERE symbol IN (%s) ORDER BY date" % marks, list(symbols)):
             out[r["symbol"]].append((r["date"], r["ratio"]))
         return out
+
+
+    # ---- finding funds by code or name ----------------------------------
+    def find_funds(self, query, limit=8):
+        """Funds matching a code or words of the name. The list is saved, and renewed once a week."""
+        with FUND_LIST_LOCK:        # a search made during the first download waits for it instead of starting another
+            r = self.conn.execute("SELECT value FROM settings WHERE key='funds_at'").fetchone()
+            if not r or time.time() - float(r[0]) > FUND_LIST_TTL:
+                try:
+                    funds = fetch_funds()
+                    if funds:
+                        self.conn.executemany("INSERT OR REPLACE INTO funds(code, name) VALUES(?,?)", funds)
+                        self.conn.execute("INSERT OR REPLACE INTO settings(key, value) VALUES('funds_at', ?)", (str(time.time()),))
+                        self.conn.commit()
+                except MarketError:
+                    pass            # keep using the saved list
+        words = fold(query).split()
+        hits = []
+        for code, name in self.conn.execute("SELECT code, name FROM funds"):
+            c, n = fold(code), fold(name)
+            if words and (c == words[0] or all(c.startswith(w) or w in n for w in words)):
+                hits.append((c != words[0], not c.startswith(words[0]), n, code, name))
+        return [{"symbol": code + FUND, "name": name, "exchange": "Fund", "type": "FUND"}
+                for *_, code, name in sorted(hits)[:limit]]
 
 
 class FX:

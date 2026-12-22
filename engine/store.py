@@ -7,7 +7,7 @@ CREATE TABLE IF NOT EXISTS accounts (
     id          INTEGER PRIMARY KEY,
     name        TEXT NOT NULL,
     broker      TEXT NOT NULL DEFAULT '',
-    market      TEXT NOT NULL DEFAULT 'US',   -- 'US' or 'BIST': used to complete symbols (THYAO -> THYAO.IS)
+    market      TEXT NOT NULL DEFAULT 'US',   -- 'US' or 'BIST': used to complete symbols (THYAO -> THYAO.IS, fund TI2 -> TI2.FON)
     notes       TEXT NOT NULL DEFAULT '',
     created_at  TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
@@ -15,7 +15,7 @@ CREATE TABLE IF NOT EXISTS accounts (
 CREATE TABLE IF NOT EXISTS transactions (
     id              INTEGER PRIMARY KEY,
     account_id      INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
-    symbol          TEXT NOT NULL,                 -- Yahoo Finance symbol, e.g. AAPL or THYAO.IS
+    symbol          TEXT NOT NULL,                 -- AAPL, THYAO.IS, or TI2.FON for a fund
     type            TEXT NOT NULL CHECK (type IN ('BUY', 'SELL', 'DIVIDEND')),
     date            TEXT NOT NULL,                 -- YYYY-MM-DD
     shares          REAL NOT NULL DEFAULT 0,       -- BUY/SELL: number of shares on the trade date
@@ -30,7 +30,7 @@ CREATE INDEX IF NOT EXISTS idx_txn_account ON transactions(account_id);
 CREATE INDEX IF NOT EXISTS idx_txn_symbol ON transactions(symbol);
 
 CREATE TABLE IF NOT EXISTS watchlist (
-    symbol       TEXT PRIMARY KEY,              -- Yahoo Finance symbol
+    symbol       TEXT PRIMARY KEY,              -- AAPL, THYAO.IS or TI2.FON
     added_at     TEXT NOT NULL,                 -- YYYY-MM-DD
     added_price  REAL,                          -- price when added, for "since added"
     notes        TEXT NOT NULL DEFAULT ''
@@ -59,6 +59,10 @@ CREATE TABLE IF NOT EXISTS symbols (
     prev_close  REAL,
     quote_time  INTEGER,
     fetched_at  INTEGER
+);
+CREATE TABLE IF NOT EXISTS funds (       -- every Turkish fund, for searching by name
+    code  TEXT PRIMARY KEY,
+    name  TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS history (
     symbol  TEXT NOT NULL,

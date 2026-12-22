@@ -1,4 +1,4 @@
-"""Changes to holdings: adding stocks, and setting how many shares an account holds.
+"""Changes to holdings and the watchlist: adding stocks and funds, and setting how many shares an account holds.
 
 Used by the Mac app and by the GitHub job, so a change made on the iPhone means the same thing in both.
 Nothing here commits: the caller saves or rolls back the whole change.
@@ -7,7 +7,7 @@ import datetime as dt
 import re
 
 import portfolio
-from market import MarketData
+from market import FUND, MarketData, is_fund
 from portfolio import EPS, display_symbol
 
 TXN_COLS = ["account_id", "symbol", "type", "date", "shares", "price", "fees", "amount", "split_adjusted", "notes"]
@@ -55,11 +55,34 @@ def resolve_symbol(raw, account_market):
     s = (raw or "").strip().upper().replace(" ", "")
     if not s:
         raise BadRequest("symbol is required")
-    if account_market == "BIST" and "." not in s:
-        s += ".IS"
+    code = s[:-len(FUND)] if is_fund(s) else s
+    if account_market == "FUND" or is_fund(s):
+        if not re.match(r"^[A-Z0-9]{3}$", code):
+            raise BadRequest("a fund's code has 3 characters, like TI2")
+        s = code + FUND
+    elif account_market == "BIST" and "." not in s:
+        s += FUND if re.match(r"^[A-Z0-9]{3}$", s) else ".IS"     # funds have 3 characters, stocks 4 or more
     elif account_market == "US" and re.match(r"^[A-Z]+\.[A-Z]$", s):
         s = s.replace(".", "-")   # BRK.B -> BRK-B (Yahoo's spelling)
     return s
+
+
+def _unreachable(why):
+    return "could not reach" in why or "limiting requests" in why
+
+
+def lookup_symbol(md, symbol):
+    """The price and name of a symbol someone typed, or a clear message."""
+    q = md.quote(symbol)
+    if q is None:
+        why = md.warnings[-1].split(": ", 1)[-1] if md.warnings else "not found"
+        if _unreachable(why):
+            raise Unavailable(why)
+        if is_fund(symbol):
+            raise BadRequest("Couldn't find the fund %s on TEFAS. Check its 3-character code." % display_symbol(symbol))
+        hint = "" if "." in symbol else " If it's a Borsa Istanbul stock or a fund, choose a Borsa Istanbul account."
+        raise BadRequest("Couldn't find %s on Yahoo Finance.%s" % (display_symbol(symbol), hint))
+    return q
 
 
 def get_account(conn, account_id):
@@ -101,16 +124,11 @@ def add_rows(conn, account, rows, date, parse_date=None):
         except BadRequest as e:
             errors[i] = str(e)
     md = MarketData(conn)
-    found = md.quotes([sym for _, _, sym in staged])
+    md.quotes([sym for _, _, sym in staged])
     txns = []
     for i, r, sym in staged:
         try:
-            if sym not in found:
-                why = [w for w in md.warnings if w.startswith("No price for %s:" % sym)]
-                if why and ("could not reach" in why[0] or "limiting requests" in why[0]):
-                    raise Unavailable(why[0])
-                hint = " (Borsa Istanbul tickers need a Borsa Istanbul account)" if "." not in sym else ""
-                raise BadRequest("couldn't find %s on Yahoo Finance%s" % (display_symbol(sym), hint))
+            lookup_symbol(md, sym)
             t = _trade(account["id"], sym, "BUY", date,
                        parse_num(r.get("shares"), "shares", minimum=0, allow_equal=False),
                        parse_num(r.get("price"), "average cost", minimum=0, allow_equal=False),
@@ -193,6 +211,21 @@ def set_position(conn, account, symbol, shares, avg_cost, how, sold_at, date):
     return "Corrected %s to %s shares" % (name, _fmt(shares))
 
 
+# ---------------------------------------------------------------- watchlist
+def watch(conn, raw, market, date, notes=""):
+    symbol = resolve_symbol(raw, market)
+    q = lookup_symbol(MarketData(conn), symbol)
+    if conn.execute("SELECT 1 FROM watchlist WHERE symbol=?", (symbol,)).fetchone():
+        raise BadRequest("%s is already on your watchlist" % display_symbol(symbol))
+    conn.execute("INSERT INTO watchlist(symbol, added_at, added_price, notes) VALUES(?,?,?,?)",
+                 (symbol, date, q.get("price"), notes))
+    return {"symbol": symbol, "display_symbol": display_symbol(symbol), "name": q.get("name")}
+
+
+def unwatch(conn, symbol):
+    conn.execute("DELETE FROM watchlist WHERE symbol=?", (symbol,))
+
+
 # ---------------------------------------------------------------- a change sent from the iPhone
 def apply(conn, e):
     """Makes one change sent by phone/phone.js. Returns what was done, in a few words."""
@@ -201,6 +234,11 @@ def apply(conn, e):
     if not re.match(r"^\d{4}-\d\d-\d\d$", date):
         raise BadRequest("the change has no date")
     date = min(date, today)          # the phone may already be in tomorrow
+    if e.get("op") == "watch":
+        return "Watching %s" % watch(conn, e.get("symbol"), str(e.get("market") or "US"), date)["display_symbol"]
+    if e.get("op") == "unwatch":
+        unwatch(conn, str(e.get("symbol") or ""))
+        return "Stopped watching %s" % display_symbol(str(e.get("symbol") or ""))
     account = get_account(conn, e.get("account_id"))
     if e.get("op") == "add":
         txns, errors = add_rows(conn, account, e.get("rows") or [], date)

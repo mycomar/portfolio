@@ -97,7 +97,7 @@ def make_changes(conn, changes, merged):
     """Makes the waiting changes. Returns what the phone should know about each, and the issues that can be closed."""
     results, finished, seen = [], [], set()
     for number, e in changes:
-        if e["id"] in merged:
+        if e["op"] == "refresh" or e["id"] in merged:     # "refresh" only asks for new prices: this run brings them
             finished.append(number)
             continue
         if e["id"] in seen:                 # sent twice because the connection dropped
@@ -125,10 +125,11 @@ def fetch_everything(conn):
     quotes = md.quotes(held + watched, force=True)
     ccys = {"TRY"} | {q["currency"] for q in quotes.values() if q.get("currency")}
     fx = [fx_symbol(c) for c in ccys if c != "USD"]
-    md.quotes(fx, force=True)
+    compared = [s for s, _ in portfolio.COMPARE]
+    md.quotes(fx + compared, force=True)
     first = conn.execute("SELECT MIN(date) FROM transactions").fetchone()[0]
     year = (dt.date.today() - dt.timedelta(days=372)).isoformat()
-    md.ensure_history(held + watched + fx, min(first or year, year))
+    md.ensure_history(held + watched + fx + compared, min(first or year, year))
     return md.warnings
 
 
@@ -141,6 +142,10 @@ def freeze():
 
 
 def tidy(warnings):
+    if any("TEFAS" in w for w in warnings):        # one sentence instead of several lines for each fund
+        funds = {w.split(" for ")[1].split(":")[0].split(".")[0] for w in warnings if "TEFAS" in w and " for " in w}
+        warnings = ["Couldn't get fund prices from TEFAS. Showing the last ones, or what you paid when there are none."] + \
+                   [w for w in warnings if "TEFAS" not in w and not any(w.startswith("No price available for %s;" % f) for f in funds)]
     stale = [w for w in warnings if w.startswith("Couldn't refresh")]
     if len(stale) > 2:
         warnings = ["Couldn't refresh %d prices; showing the last saved ones." % len(stale)] + \
@@ -149,34 +154,27 @@ def tidy(warnings):
 
 
 def snapshot(conn, warnings):
-    ids = {m: [r[0] for r in conn.execute("SELECT id FROM accounts WHERE market=?", (m,))] for m in ("US", "BIST")}
-    scopes = {"": None, "US": ids["US"], "BIST": ids["BIST"]}
-    scopes.update({str(r[0]): r[0] for r in conn.execute("SELECT id FROM accounts")})
-    first = portfolio.portfolio(conn, "USD", None)
+    names = ["", "US", "BIST", "FUND"] + [r[0] for r in conn.execute("SELECT id FROM accounts")]
+    first = portfolio.portfolio(conn, "USD")
     warnings = tidy(warnings + [w for w in first["warnings"] if not w.startswith(MARKET_WARNINGS)])
     views = {}
-    for name, scope in scopes.items():
+    for name in names:
         for ccy in first["currencies"]:
-            views["%s|%s" % (name, ccy)] = dict(portfolio.portfolio(conn, ccy, scope), warnings=warnings)
+            views["%s|%s" % (name, ccy)] = dict(portfolio.portfolio(conn, ccy, **portfolio.scope(conn, name)), warnings=warnings)
+    returns = {ccy: dict(portfolio.returns(conn, ccy), warnings=[]) for ccy in first["currencies"]}
 
-    info = {r["symbol"]: r for r in conn.execute("SELECT symbol, name, currency FROM symbols")}
-    txns = []
-    for t in reversed(portfolio.load_txns(conn)):
-        i = info.get(t["symbol"])
-        txns.append(dict(t, display_symbol=portfolio.display_symbol(t["symbol"]),
-                         name=i["name"] if i else t["symbol"], currency=i["currency"] if i else None))
     details = {}
-    for s in sorted({t["symbol"] for t in txns} | {r[0] for r in conn.execute("SELECT symbol FROM watchlist")}):
+    for s in sorted(r[0] for r in conn.execute("SELECT symbol FROM transactions UNION SELECT symbol FROM watchlist")):
         try:
             details[s] = portfolio.symbol_detail(conn, s)
         except MarketError:
             pass
-    return {"views": views, "transactions": txns, "details": details, "watchlist": portfolio.watchlist(conn)}
+    return {"views": views, "returns": returns, "details": details, "watchlist": portfolio.watchlist(conn)}
 
 
 def check_prices():
-    """First run, before any holdings are there: can prices be read from here? Uses two public indexes."""
-    for s in ("^GSPC", "XU100.IS"):
+    """Can prices be read from here? Always asks for the same two indexes and one well-known fund, whatever is held."""
+    for s in ("^GSPC", "XU100.IS", "TI2.FON"):
         try:
             market.fetch_quote(s)
             print("Price check %s: ok" % s)
@@ -195,6 +193,8 @@ def run(out, prev):
     except Exception:
         print("::warning::The PORTFOLIO secret isn't complete. Copy the holdings again in the Mac app.")
         return
+    if os.environ.get("GITHUB_EVENT_NAME") == "push":     # a new version of the app
+        check_prices()
     key = data["key"]
     waiting = []
     if os.environ.get("GH_TOKEN"):

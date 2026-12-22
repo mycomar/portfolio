@@ -15,8 +15,8 @@
   <link rel="manifest" href="manifest.webmanifest">
   <title>Portfolio</title>
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%23257de0'/><path d='M7 21l6-6 4 4 8-9' stroke='white' stroke-width='3' fill='none' stroke-linecap='round' stroke-linejoin='round'/></svg>">
-  <link rel="stylesheet" href="style.css?v=20261222114411">
-  <link rel="stylesheet" href="phone.css?v=20261222114411">
+  <link rel="stylesheet" href="style.css?v=20261222125355">
+  <link rel="stylesheet" href="phone.css?v=20261222125355">
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js" integrity="sha384-9nhczxUqK87bcKHh20fSQcTGD4qq5GhayNYSYWqwBkINBhOfQLg/P5HG5lF1urn4" crossorigin="anonymous" defer></script>
 </head>
 <body>
@@ -24,7 +24,7 @@
   <svg width="0" height="0" style="position:absolute" aria-hidden="true">
     <symbol id="i-overview" viewBox="0 0 24 24"><path d="M3 3v18h18"/><path d="M7 15l4-4 3 3 6-7"/></symbol>
     <symbol id="i-watch" viewBox="0 0 24 24"><path d="M12 3.5l2.6 5.3 5.9.9-4.3 4.1 1 5.8L12 16.9l-5.2 2.7 1-5.8-4.3-4.1 5.9-.9z"/></symbol>
-    <symbol id="i-txns" viewBox="0 0 24 24"><path d="M7 4v16M3 8l4-4 4 4"/><path d="M17 20V4M13 16l4 4 4-4"/></symbol>
+    <symbol id="i-returns" viewBox="0 0 24 24"><path d="M5 20v-8M12 20V4M19 20v-5"/></symbol>
     <symbol id="i-accounts" viewBox="0 0 24 24"><path d="M3 9l9-5 9 5"/><path d="M5 10v8M9.7 10v8M14.3 10v8M19 10v8M3 20h18"/></symbol>
     <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
     <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.34-5.66M20 4v4h-4"/></symbol>
@@ -42,8 +42,8 @@
     </div>
     <nav class="nav" aria-label="Sections">
       <button data-view="overview" title="Overview" aria-label="Overview" class="active"><svg class="i"><use href="#i-overview"/></svg><span>Overview</span></button>
+      <button data-view="returns" title="Returns" aria-label="Returns"><svg class="i"><use href="#i-returns"/></svg><span>Returns</span></button>
       <button data-view="watchlist" title="Watchlist" aria-label="Watchlist"><svg class="i"><use href="#i-watch"/></svg><span>Watchlist</span></button>
-      <button data-view="transactions" title="Transactions" aria-label="Transactions"><svg class="i"><use href="#i-txns"/></svg><span>Transactions</span></button>
       <button data-view="accounts" title="Accounts" aria-label="Accounts"><svg class="i"><use href="#i-accounts"/></svg><span>Accounts</span></button>
     </nav>
     <div class="side-foot">
@@ -78,6 +78,7 @@
       <!-- OVERVIEW -->
       <section id="view-overview" class="view">
         <div id="onboarding" hidden></div>
+        <div id="noFunds" hidden></div>
         <div id="overviewBody">
           <div class="stats" id="stats"></div>
 
@@ -101,7 +102,7 @@
             <div class="card-head">
               <div>
                 <h2>Holdings</h2>
-                <div class="sub">Profit is in your display currency, at the exchange rate of each purchase date. Click a stock for details.</div>
+                <div class="sub">Profit is in your display currency, at the exchange rate of each purchase date. Click a line for details.</div>
               </div>
               <div class="seg small" id="groupSeg" role="group" aria-label="Group holdings"></div>
             </div>
@@ -115,13 +116,18 @@
         </div>
       </section>
 
+      <!-- RETURNS -->
+      <section id="view-returns" class="view" hidden>
+        <div class="grid2 big" id="returnsBody"></div>
+      </section>
+
       <!-- WATCHLIST -->
       <section id="view-watchlist" class="view" hidden>
         <div class="card">
           <form class="watch-add" id="watchAdd" autocomplete="off">
             <div class="seg" id="watchMarket" role="group" aria-label="Market"></div>
             <div class="suggest">
-              <input type="text" id="watchSym" placeholder="Add a stock to watch" spellcheck="false" autocapitalize="characters" aria-label="Stock symbol">
+              <input type="text" id="watchSym" placeholder="Add a stock to watch" spellcheck="false" autocapitalize="characters" autocorrect="off" aria-label="Stock or fund">
               <div class="suggest-list" id="watchSug" hidden></div>
             </div>
             <button class="btn primary" type="submit"><svg class="i"><use href="#i-plus"/></svg>Add</button>
@@ -131,24 +137,12 @@
         </div>
       </section>
 
-      <!-- TRANSACTIONS -->
-      <section id="view-transactions" class="view" hidden>
-        <div class="toolbar">
-          <button class="btn primary" data-action="add-holdings"><svg class="i"><use href="#i-plus"/></svg>Add holdings</button>
-          <button class="btn" data-action="add-txn">Add transaction</button>
-          <a class="btn" href="/api/export.csv" download title="Save all transactions to a file, as a backup"><svg class="i"><use href="#i-download"/></svg>Backup (CSV)</a>
-          <input type="search" id="txnSearch" placeholder="Filter by stock, account or note" aria-label="Filter transactions">
-        </div>
-        <div class="card flush">
-          <div class="table-wrap"><table class="data" id="txnTable"></table></div>
-        </div>
-      </section>
-
       <!-- ACCOUNTS -->
       <section id="view-accounts" class="view" hidden>
         <div class="toolbar">
           <button class="btn primary" data-action="add-account"><svg class="i"><use href="#i-plus"/></svg>Add account</button>
           <button class="btn" data-action="phone"><svg class="i"><use href="#i-phone"/></svg>iPhone</button>
+          <a class="btn" href="/api/export.csv" download title="Save everything you entered to a file, as a backup"><svg class="i"><use href="#i-download"/></svg>Backup (CSV)</a>
         </div>
         <div class="acct-grid" id="acctGrid"></div>
       </section>
@@ -158,7 +152,7 @@
   <dialog id="modal"><div id="modalBody"></div></dialog>
   <div id="toast" role="status" aria-live="polite"></div>
 
-  <script src="phone.js?v=20261222114411"></script>
-  <script src="app.js?v=20261222114411"></script>
+  <script src="phone.js?v=20261222125355"></script>
+  <script src="app.js?v=20261222125355"></script>
 </body>
 </html>

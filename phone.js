@@ -119,22 +119,33 @@ window.PT_API = (() => {
     catch (e) {
       if (e.status === 401 || e.status === 403 || e.status === 404) {
         pass = null; store.del(PASS); showInfo();
-        e.message += ' Nothing was saved. Close this and tap + to set it up again.';
+        e.message += change.op === 'refresh' ? ' Tap + to set it up again.' : ' Nothing was saved. Close this and tap + to set it up again.';
       } else if (!e.status) e.message = 'No connection, so this may not be saved yet. Try again; it won’t be added twice.';
       throw e;
     }
     last = null;
-    sent.push({ id, number: issue.number, label, at: Date.now() });
+    sent.push({ id, number: issue.number, label, at: Date.now(), prices: change.op === 'refresh' });
     saveSent();
     window.scrollTo(0, 0);        // the note is at the top of the page
     watch();
   }
+  // The refresh button also starts the updater on GitHub, which doesn't always run on time by itself.
+  // Returns false when there is no need: the prices are recent, or this phone has no token.
+  async function askForPrices() {
+    if (sent.some(s => s.prices && Date.now() - s.at < 3e5)) return true;       // already on its way
+    if (!pass || Date.now() / 1000 - snap.generated_at < 600) return false;
+    try { await send({ op: 'refresh' }, 'New prices'); }
+    catch (e) { toast(e.status ? e.message : 'No connection, so new prices couldn’t be asked for.'); }
+    return true;
+  }
   // Takes off the list what the newest file already includes
   function settle() {
     const known = new Map((snap.changes || []).map(c => [c.id, c])), merged = new Set(snap.merged || []);
+    const fresh = sent.filter(s => s.prices && snap.generated_at * 1000 > s.at);
     const done = sent.filter(s => known.has(s.id) || merged.has(s.id));
-    sent = sent.filter(s => !done.includes(s) && Date.now() - s.at < 864e5);
+    sent = sent.filter(s => !done.includes(s) && !fresh.includes(s) && Date.now() - s.at < (s.prices ? 9e5 : 864e5));
     const good = done.filter(s => merged.has(s.id) || known.get(s.id).ok);
+    if (fresh.length && !good.length) toast('Prices are up to date');
     if (good.length) toast(good.length === 1 ? `Done: ${good[0].label}` : `Done: ${good.length} changes`);
     saveSent();
   }
@@ -150,8 +161,8 @@ window.PT_API = (() => {
     const el = $id('sentChanges');
     if (!el) return;
     const failed = ((snap && snap.changes) || []).filter(c => !c.ok && !dismissed.has(c.id));
-    el.innerHTML = sent.map(s => `<div class="sent"><i class="dot"></i><div><b>${esc(s.label)}</b><span>${Date.now() - s.at > 3e5
-        ? 'Sent. GitHub is slower than usual; it will show here when it’s done.' : 'Sent. Your portfolio updates in about a minute.'}</span></div></div>`).join('') +
+    el.innerHTML = sent.map(s => `<div class="sent"><i class="dot"></i><div><b>${s.prices ? 'Getting new prices' : esc(s.label)}</b><span>${Date.now() - s.at > 3e5
+        ? 'Sent. GitHub is slower than usual; it will show here when it’s done.' : s.prices ? 'This takes about a minute.' : 'Sent. Your portfolio updates in about a minute.'}</span></div></div>`).join('') +
       failed.map(c => `<div class="sent bad"><div><b>A change couldn’t be made</b><span>${esc(c.text.charAt(0).toUpperCase() + c.text.slice(1))}</span></div>
         <button type="button" class="link-btn" data-drop="${esc(c.id)}">Dismiss</button></div>`).join('');
     el.querySelectorAll('[data-drop]').forEach(b => { b.onclick = () => drop(failed.find(c => c.id === b.dataset.drop)); });
@@ -279,26 +290,25 @@ window.PT_API = (() => {
     const url = new URL(path, location.origin), q = url.searchParams;
     if (opts.method === 'POST' && url.pathname === '/api/holdings') return addHoldings(opts.body);
     if (opts.method === 'POST' && url.pathname === '/api/position') return setPosition(opts.body);
+    if (opts.method === 'POST' && url.pathname === '/api/watchlist') return watchStock(opts.body);
+    if (opts.method === 'DELETE' && url.pathname.startsWith('/api/watchlist/')) return unwatchStock(decodeURIComponent(url.pathname.slice(15)));
     if (opts.method && opts.method !== 'GET') throw new Error('This is only in the Mac app.');
     if (url.pathname === '/api/quote') return knownStock(q.get('symbol'), accountOf(q.get('account')));
     if (url.pathname === '/api/portfolio') {
       if (q.get('refresh') === '1') {
         await tryUpdate();
         await ready;
-        if (!note) toast(`Prices from ${clock(snap.views['|USD'].updated_at || snap.generated_at)}`);
+        if (!note && !(await askForPrices())) toast(`Prices from ${clock(snap.views['|USD'].updated_at || snap.generated_at)}`);
       }
       const ccy = q.get('currency') || 'USD', scope = q.get('account') || '';
-      const v = snap.views[`${scope}|${ccy}`] || snap.views['|' + ccy] || snap.views['|USD'];
+      const own = snap.views[`${scope}|${ccy}`], v = own || snap.views['|' + ccy] || snap.views['|USD'];
       snap.updated = v.updated_at || snap.generated_at;
       showSent();
-      return { ...v, warnings: [...notices(), ...v.warnings] };
+      return { ...v, warnings: [...notices(), ...(own ? [] : ['This view comes with the next price update. Showing everything for now.']), ...v.warnings] };
     }
     if (url.pathname === '/api/watchlist') return snap.watchlist;
-    if (url.pathname === '/api/transactions') {
-      const scope = q.get('account') || '';
-      const ids = new Set(snap.views['|USD'].accounts.filter(a => !scope || a.market === scope || String(a.id) === scope).map(a => a.id));
-      return { transactions: snap.transactions.filter(t => ids.has(t.account_id)) };
-    }
+    if (url.pathname === '/api/returns') return (snap.returns || {})[q.get('currency') || 'USD'] || {};
+    if (url.pathname === '/api/search') return { results: await search(q.get('q'), q.get('market')) };
     if (url.pathname === '/api/symbol') {
       const d = snap.details[q.get('symbol')];
       if (!d) throw new Error('No price history for this stock yet.');
@@ -307,16 +317,34 @@ window.PT_API = (() => {
     throw new Error('This is only in the Mac app.');
   }
 
-  /* ---- the two changes the phone can make; edits.py makes them for real */
+  /* ---- the changes the phone can make; edits.py makes them for real */
   const accountOf = id => snap.views['|USD'].accounts.find(a => String(a.id) === String(id));
   function symbolFor(text, account) {
     const s = String(text || '').toUpperCase().replace(/\s/g, '');
-    return account && account.market === 'BIST' && !s.includes('.') ? s + '.IS' : s;
+    if (!account || account.market === 'US' || s.includes('.')) return s;
+    return s + (account.market === 'FUND' || /^[A-Z0-9]{3}$/.test(s) ? '.FON' : '.IS');      // funds have 3 characters, stocks 4 or more
+  }
+  // Every Turkish fund's code and name: a public list that comes with the app (funds.json)
+  let funds = null;
+  const allFunds = async () => funds || (funds = await fetch('funds.json').then(r => r.json()).catch(() => null)) || [];
+  const fold = s => s.replace(/[İI]/g, 'i').toLowerCase().replace(/[ışğçöüâ]/g, c => 'isgcoua'['ışğçöüâ'.indexOf(c)]);
+  async function search(text, market) {
+    const words = fold(text || '').split(/\s+/).filter(Boolean);
+    if (!words.length) { await allFunds(); return []; }
+    const match = (code, name) => { const c = fold(code), n = fold(name); return words.every(w => c.startsWith(w) || n.includes(w)); };
+    const known = Object.values(snap.details).filter(d => !/\.FON$/.test(d.symbol) && (market === 'BIST') === /\.IS$/.test(d.symbol) && match(d.display_symbol, d.name))
+      .map(d => ({ symbol: d.symbol, name: d.name, exchange: d.exchange }));
+    if (market === 'US') return known;
+    const list = (await allFunds()).filter(([c, n]) => match(c, n)).sort(([a], [b]) => fold(b).startsWith(words[0]) - fold(a).startsWith(words[0]));
+    return [...(market === 'FUND' ? [] : known), ...list.slice(0, 7).map(([c, n]) => ({ symbol: c + '.FON', name: n, exchange: 'Fund' }))];
   }
   // Prices can't be looked up from a web page, so only stocks already in the file are recognised right away
-  function knownStock(text, account) {
+  async function knownStock(text, account) {
     const symbol = symbolFor(text, account), d = snap.details[symbol];
-    return d ? { symbol, name: d.name, price: d.price, currency: d.currency } : { symbol, unknown: true };
+    if (d) return { symbol, name: d.name, price: d.price, currency: d.currency };
+    const fund = /\.FON$/.test(symbol) && (await allFunds()).find(([c]) => c + '.FON' === symbol);
+    if (!fund && funds && /\.FON$/.test(symbol)) throw new Error('There is no fund with that code. Check its 3 characters.');
+    return fund ? { symbol, name: fund[1] } : { symbol, unknown: true };
   }
   async function addHoldings(body) {
     const account = accountOf(body.account_id), rows = [], errors = {};
@@ -324,13 +352,13 @@ window.PT_API = (() => {
     body.rows.forEach((r, i) => {
       if (![r.symbol, r.shares, r.price].some(v => String(v || '').trim())) return;
       const symbol = String(r.symbol || '').toUpperCase().replace(/\s/g, ''), shares = toNum(r.shares), price = toNum(r.price);
-      if (!/^[A-Z0-9][A-Z0-9.-]*$/.test(symbol)) errors[i] = 'enter the stock’s ticker, like ' + (account.market === 'BIST' ? 'THYAO' : 'AAPL');
+      if (!/^[A-Z0-9][A-Z0-9.-]*$/.test(symbol)) errors[i] = account.market === 'BIST' ? 'enter a ticker like THYAO, or a fund’s code like TI2' : 'enter the stock’s ticker, like AAPL';
       else if (!(shares > 0)) errors[i] = 'enter the number of shares';
       else if (!(price > 0)) errors[i] = 'enter the average cost per share';
       else rows.push({ symbol, shares, price });
     });
     if (Object.keys(errors).length) return { ok: false, errors };
-    if (!rows.length) throw new Error('Enter at least one stock.');
+    if (!rows.length) throw new Error('Enter at least one stock or fund.');
     await send({ op: 'add', account_id: account.id, rows }, `Add ${rows.map(r => r.symbol).join(', ')} to ${account.name}`);
     return { ok: true, pending: true };
   }
@@ -338,6 +366,19 @@ window.PT_API = (() => {
     const { account_id, symbol, shares, price, how, sold_at } = body;
     await send({ op: 'set', account_id, symbol, shares, price, how, sold_at }, `Change ${shortSym(symbol)} in ${accountOf(account_id).name}`);
     return { ok: true, pending: true };
+  }
+
+  async function watchStock({ symbol, market }) {
+    const full = symbolFor(symbol, { market }), name = shortSym(full);
+    if (!/^[A-Z0-9][A-Z0-9.-]*$/.test(full)) throw new Error('Enter a ticker or a fund’s code.');
+    if (snap.watchlist.items.some(w => w.symbol === full)) throw new Error(`${name} is already on your watchlist`);
+    await knownStock(symbol, { market });         // says so right away when there is no such fund
+    await send({ op: 'watch', symbol: full, market }, `Watch ${name}`);
+    return { pending: true, display_symbol: name };
+  }
+  async function unwatchStock(symbol) {
+    await send({ op: 'unwatch', symbol }, `Stop watching ${shortSym(symbol)}`);
+    return { pending: true };
   }
 
   function showSent() {
@@ -356,8 +397,8 @@ window.PT_API = (() => {
   }
   function showInfo() {
     $id('phoneEdit').innerHTML = pass
-      ? 'Tap <b>+</b> to add a stock, or tap a stock and choose <b>Edit shares</b>. Your Mac gets the changes the next time the app is open there. <button type="button" class="link-btn" id="passOff">Turn off changes</button>'
-      : 'You can add stocks and change shares from this phone. <button type="button" class="link-btn" id="passOn">Set it up</button>';
+      ? 'Tap <b>+</b> to add a stock or fund, or tap one and choose <b>Edit shares</b>. Your Mac gets the changes the next time the app is open there. <button type="button" class="link-btn" id="passOff">Turn off changes</button>'
+      : 'You can add stocks and funds and change shares from this phone. <button type="button" class="link-btn" id="passOn">Set it up</button>';
     if (pass) $id('passOff').onclick = () => {
       if (!confirm('Turn off changes from this phone? Your portfolio stays visible. You’ll need a new GitHub token to turn them on again.')) return;
       pass = null; store.del(PASS); showInfo();
@@ -367,18 +408,17 @@ window.PT_API = (() => {
 
   document.addEventListener('DOMContentLoaded', () => {
     start();
-    $id('txnSearch').placeholder = 'Filter by stock or account';
     document.addEventListener('visibilitychange', check);
     setInterval(check, 60000);
     const card = document.createElement('div');
     card.className = 'card phone-info';
-    card.innerHTML = `<h2>This iPhone</h2><p id="phoneEdit"></p><p>Accounts, the watchlist and single transactions are changed in the Mac app.</p><p id="phoneSent"></p>
+    card.innerHTML = `<h2>This iPhone</h2><p id="phoneEdit"></p><p>Accounts are added and changed in the Mac app.</p><p id="phoneSent"></p>
       <button type="button" class="link-btn danger" id="phoneForget">Remove the key from this phone</button>`;
     $id('view-accounts').append(card);
     showInfo();
     const add = document.createElement('button');
     add.className = 'icon-btn'; add.id = 'addBtn'; add.dataset.action = 'add-holdings';
-    add.setAttribute('aria-label', 'Add a stock');
+    add.setAttribute('aria-label', 'Add a stock or fund');
     add.innerHTML = '<svg class="i"><use href="#i-plus"/></svg>';
     $id('blindBtn').before(add);
     const changes = document.createElement('div');

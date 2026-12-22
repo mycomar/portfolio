@@ -28,6 +28,8 @@
   --us-wash: rgba(37, 125, 224, 0.12);
   --tr: #d93a3f;
   --tr-wash: rgba(229, 72, 77, 0.12);
+  --fund: #7446c4;
+  --fund-wash: rgba(116, 70, 196, 0.12);
   --warn-bg: #fff5dc;
   --warn-ink: #6b4a00;
   --shadow: 0 1px 2px rgba(0, 0, 0, 0.04), 0 4px 14px rgba(0, 0, 0, 0.035);
@@ -65,6 +67,8 @@
     --us-wash: rgba(51, 140, 237, 0.18);
     --tr: #ff7a7e;
     --tr-wash: rgba(255, 100, 105, 0.16);
+    --fund: #b794f6;
+    --fund-wash: rgba(160, 120, 240, 0.18);
     --warn-bg: #2e2510;
     --warn-ink: #f3d184;
     --shadow: none;
@@ -256,6 +260,7 @@ input:focus, select:focus, textarea:focus, button:focus-visible { outline: 2px s
   font-size: 10.5px; font-weight: 750; letter-spacing: 0.01em; background: var(--us-wash); color: var(--us);
 }
 .avatar.tr { background: var(--tr-wash); color: var(--tr); }
+.avatar.fund { background: var(--fund-wash); color: var(--fund); }
 .avatar.lg { width: 44px; height: 44px; border-radius: 12px; font-size: 12px; }
 .sym { font-weight: 650; }
 .nm { display: block; color: var(--ink-2); font-size: 12.5px; max-width: 240px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -293,6 +298,41 @@ table.data tfoot td { font-weight: 650; border-top: 1px solid var(--axis); borde
 .badge.sell { background: var(--down-wash); color: var(--down); }
 .badge.dividend { background: var(--accent-wash); color: var(--accent-ink); }
 .row-actions { display: inline-flex; gap: 2px; }
+
+/* returns: your total against the market, then every holding from best to worst */
+#returnsBody { align-items: start; }
+#returnsBody .card { margin-bottom: 0; }
+#watchTable .nm { max-width: 200px; }
+#returnsBody.one { grid-template-columns: minmax(0, 1fr); }
+.ret-big { font-size: 40px; font-weight: 700; letter-spacing: -0.03em; line-height: 1.1; font-variant-numeric: tabular-nums; }
+.ret-say { margin: 6px 0 18px; color: var(--ink-2); font-size: 15px; min-height: 1.45em; }
+.rets { display: flex; flex-direction: column; }
+.ret { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr) 68px; gap: 14px; align-items: center; padding: 8px 10px; margin: 0 -10px; border-radius: 10px; }
+.ret[data-symbol] { cursor: pointer; }
+.ret[data-symbol]:hover { background: var(--surface-2); }
+.ret-name { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.ret-name > div:last-child { min-width: 0; }
+.ret-name b { font-weight: 650; }
+.ret-name b, .ret-name small { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ret-name small { color: var(--ink-2); font-size: 12.5px; }
+.ret-track { position: relative; height: 10px; }
+.ret-track .zero { position: absolute; top: -5px; bottom: -5px; width: 1px; background: var(--axis); }
+.ret-track .fill { position: absolute; top: 0; bottom: 0; min-width: 2px; background: var(--ref); border-radius: 0 4px 4px 0; }
+.ret-track .fill.down { border-radius: 4px 0 0 4px; }
+.ret-track .fill.up { background: var(--up); }
+.ret-track .fill.down { background: var(--down); }
+.ret.other .fill { background: var(--ref); }
+.ret.you .fill { background: var(--s1); }
+.ret.other b { font-weight: 500; }
+.ret-val { text-align: right; font-weight: 650; font-variant-numeric: tabular-nums; }
+.ret.other .ret-val { font-weight: 500; }
+.ret-foot { color: var(--ink-2); font-size: 12.5px; margin-top: 16px; }
+
+/* what was typed in for a stock, folded away */
+.entries { margin-top: 18px; }
+.entries summary { cursor: pointer; font-size: 13px; font-weight: 600; color: var(--ink-2); padding: 4px 0; }
+.entries summary:hover { color: var(--ink); }
+.entries > .link-btn { margin-top: 6px; }
 
 /* watchlist */
 .watch-add { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-bottom: 6px; }
@@ -374,6 +414,7 @@ dialog::backdrop { background: rgba(0, 0, 0, .32); }
 }
 .suggest-list button { display: flex; width: 100%; text-align: left; gap: 8px; border: 0; background: none; padding: 8px 10px; cursor: pointer; border-radius: 8px; align-items: baseline; }
 .suggest-list button:hover, .suggest-list button.hl { background: var(--accent-wash); }
+.suggest-list .wait { padding: 8px 10px; color: var(--ink-2); }
 .suggest-list .nm2 { color: var(--ink-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .suggest-list .ex { margin-left: auto; color: var(--ink-3); font-size: 12px; white-space: nowrap; }
 .stats-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px 16px; margin-bottom: 18px; padding: 14px 16px; background: var(--surface-2); border-radius: 12px; }
@@ -390,6 +431,7 @@ table.entry tr.bad input { border-color: var(--down); }
 .h-status { display: block; font-size: 11.5px; line-height: 1.3; margin: 3px 2px 2px; max-width: 280px; white-space: normal; }
 .h-status:empty { display: none; }
 .h-del { font-size: 18px; margin-top: 3px; }
+#hForm .table-wrap { overflow: visible; }      /* room for the suggestions under a line */
 
 /* ============================================================ responsive */
 /* iPhone panel */

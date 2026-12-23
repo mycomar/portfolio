@@ -41,9 +41,11 @@ const state = {
   hist: null,
   returns: null,
   period: prefs.get('period', '1M'),
+  span: prefs.get('span', 'D'),            // Overview: today, the past week or the past month
   watch: null,
 };
 if (!VIEWS[state.view]) state.view = 'overview';
+if (state.sort.key === 'display_symbol') state.sort = { ...state.sort, key: 'name' };      // the lists show names now, not tickers
 const accounts = () => (state.data && state.data.accounts) || [];
 
 /* ============================================================ formatting */
@@ -90,18 +92,24 @@ const isFund = sym => /\.FON$/.test(sym || '');
 const isTR = (sym, market) => market === 'Borsa Istanbul' || /\.IS$/.test(sym || '');
 const kindOf = (sym, market) => (isFund(sym) ? 'fund' : isTR(sym, market) ? 'tr' : 'us');     // picks the colour: see the tokens in style.css
 const tickText = (text, kind, cls = '') => `<span class="tick ${kind} ${cls}${String(text).length > 6 ? ' long' : ''}">${esc(text)}</span>`;
-const tick = (r, cls) => tickText(r.display_symbol || shortSym(r.symbol), kindOf(r.symbol, r.market), cls);
+// A company's logo. Its ticker stands in until the picture is there, or when there is none: see loadLogos
+function logo(r, cls = '') {
+  const t = r.display_symbol || shortSym(r.symbol);
+  return `<span class="mark ${kindOf(r.symbol, r.market)} n${Math.min(t.length, 6)} ${cls}" data-logo="${esc(r.symbol)}" title="${esc(t)}">${esc(t)}</span>`;
+}
 // "Türk Hava Yollari Anonim Ortakligi" -> "Türk Hava Yollari": the legal ending says nothing here; the full name is in the tooltip
 const shortName = s => String(s || '')
   .replace(/,?\s+(Inc|Incorporated|Corp|Corporation|Ltd|Limited|PLC|N\.V|S\.A)\.?$/i, '')
   .replace(/\s+(Anonim\s+([SŞ]irketi|Ortakl[iı][gğ][iı])|(T\.\s?)?A\.\s?[SŞOÖ]\.?)$/i, '')
   .replace(/\s+Sanayi(i)?(\s+ve\s+Ticaret)?$/i, '') || String(s || '');
+// What a stock or fund is called in the lists. Funds of one bank share its logo and have long names, so their code comes first.
+const label = r => (isFund(r.symbol) ? shortSym(r.symbol) + ' · ' : '') + shortName(r.name);
 const stockCell = (r, sub, extra = '') =>
-  `<div class="stock">${tick(r)}<div><div class="name-line"><div class="name" title="${esc(r.name)}">${esc(shortName(r.name))}</div>${extra}</div>${sub ? `<span class="nm">${esc(sub)}</span>` : ''}</div></div>`;
+  `<div class="stock">${logo(r)}<div><div class="name-line"><div class="name" title="${esc(r.name)}">${esc(label(r))}</div>${extra}</div>${sub ? `<span class="nm">${esc(sub)}</span>` : ''}</div></div>`;
 const wbar = (r, max) => `<span class="wbar"><i class="${kindOf(r.symbol, r.market)}" style="width:${Math.min(100, (r.weight || 0) / max * 100).toFixed(1)}%"></i></span>`;
 
-/* ============================================================ rows: ticker, name, bar, number
-   Each row: { tick, name, full, sub, symbol, v (what the bar shows), fill (its colour), val, small, cls }.
+/* ============================================================ rows: logo, name, bar, number
+   Each row: { mark, name, full, sub, symbol, v (what the bar shows), fill (its colour), val, small, cls }.
    `both` puts gains to the right of a zero line and losses to the left, all on one scale. */
 let grow = true;       // the bars grow in once, when a list is new or its period changes, not on every price update
 function rowList(rows, { both = false, cls = '' } = {}) {
@@ -109,7 +117,7 @@ function rowList(rows, { both = false, cls = '' } = {}) {
   const lo = both ? Math.min(0, ...known) : 0, hi = Math.max(0, ...known), span = hi - lo || 1, at = v => (v - lo) / span * 100;
   return `<div class="rows ${cls}${grow ? ' grow' : ''}">${rows.map(r => `
     <div class="row ${r.cls || ''}" ${r.symbol ? `data-symbol="${esc(r.symbol)}" role="button" tabindex="0"` : ''}>
-      ${r.tick || ''}<div class="row-name" title="${esc(r.full || r.name)}">${esc(r.name)}${r.sub ? `<small>${esc(r.sub)}</small>` : ''}</div>
+      ${r.mark || ''}<div class="row-name" title="${esc(r.full || r.name)}">${esc(r.name)}${r.sub ? `<small>${esc(r.sub)}</small>` : ''}</div>
       <div class="row-bar" aria-hidden="true">${r.v && (r.fill || tone(r.v)) ? `<i class="fill ${r.fill || tone(r.v)}" style="left:${at(Math.min(0, r.v)).toFixed(2)}%;width:${(Math.abs(r.v) / span * 100).toFixed(2)}%"></i>` : ''}${both ? `<i class="zero" style="left:${at(0).toFixed(2)}%"></i>` : ''}</div>
       <div class="row-val">${r.val}${r.small ? `<small>${r.small}</small>` : ''}</div>
     </div>`).join('')}</div>`;
@@ -202,8 +210,10 @@ async function refreshAll({ refresh = false } = {}) {
     banner(warns);
     renderHead();
     checkPhone();
+    loadLogos();
     if (state.view === 'overview') {
       renderOverview();
+      loadMoves();
     } else if (state.view === 'returns') {
       renderReturns();
     } else if (state.view === 'watchlist') {
@@ -216,6 +226,37 @@ async function refreshAll({ refresh = false } = {}) {
   } finally {
     setLoading(false);
   }
+}
+
+// The week and the month on Overview. After the page is shown: once a day they need older prices, which takes a few seconds.
+let movesFailed = false;
+async function loadMoves() {
+  const ccy = state.currency;
+  if (!state.data.holdings.length) return;
+  try {
+    const r = await api(`/api/returns?currency=${ccy}`);
+    if (ccy !== state.currency) return;
+    movesFailed = false;
+    grow = state.span !== 'D' && !movesKnown();
+    state.returns = r;
+  } catch { movesFailed = true; }
+  if (state.view === 'overview' && !$('#overviewBody').hidden) { renderStats(); renderMovers(); }
+  grow = false;
+}
+
+/* Logos come once, as pictures in a style sheet: the lists only say whose logo goes where, so nothing flickers when they are redrawn */
+let logos = {}, logosComing = false;
+const logoSheet = document.head.appendChild(document.createElement('style'));
+async function loadLogos() {
+  const shown = [...state.data.holdings, ...state.data.closed, ...((state.watch && state.watch.items) || [])];
+  if (logosComing || shown.every(r => r.symbol in logos)) return;
+  logosComing = true;
+  try {
+    logos = (await api('/api/logos')).logos || {};
+    logoSheet.textContent = Object.entries(logos).filter(([, u]) => /^data:image\/(png|jpeg);base64,[\w+/=]+$/.test(u || ''))
+      .map(([s, u]) => `.mark[data-logo="${CSS.escape(s)}"]{background:#141a23 url("${u}") center/cover no-repeat;font-size:0}`).join('\n');
+  } catch { /* the tickers stay; asked again with the next prices */ }
+  logosComing = false;
 }
 
 function renderCurrent() {
@@ -385,15 +426,47 @@ function renderOnboarding() {
     </div>`;
 }
 
+/* ---------- today, the past week, the past month: the panel and the list under it always show the same one */
+const SPANS = [['D', 'Today', 'Today'], ['1W', 'Week', 'Past week'], ['1M', 'Month', 'Past month']];
+const movesKnown = () => !!(state.returns && state.returns.symbols && state.returns.currency === state.currency);
+// How much holdings moved together, and what that comes to in money: [{ value, pct }] as they are held now
+function together(rows) {
+  const known = rows.filter(r => r.pct != null && r.value > 0);
+  const now = known.reduce((s, r) => s + r.value, 0), then = known.reduce((s, r) => s + r.value / (1 + r.pct), 0);
+  return known.length ? { pct: now / then - 1, amount: now - then } : { pct: null, amount: null };
+}
+function moveOf(h, span) {
+  if (span === 'D') return { pct: h.day_change_pct, amount: h.day_change };
+  const p = movesKnown() ? (state.returns.symbols[h.symbol] || {})[span] ?? null : null;
+  return { pct: p, amount: p == null ? null : h.value - h.value / (1 + p) };
+}
+function moveOfAll(span) {
+  const s = state.data.summary;
+  return span === 'D' ? { pct: s.day_change_pct, amount: s.day_change } : together(state.data.holdings.map(h => ({ value: h.value, pct: moveOf(h, span).pct })));
+}
+function setSpan(v) {
+  if (v === state.span) return;
+  state.span = v; prefs.set('span', v); grow = true;
+  const keys = $(':is(#stats, #spanSeg) :focus-visible'), box = keys && keys.closest('#stats, #spanSeg').id;    // chosen with the keyboard: stay there
+  renderStats(); renderMovers(); grow = false;
+  if (box) $(`#${box} [data-v="${v}"]`).focus({ preventScroll: true });
+}
+$('#stats').addEventListener('click', e => { const b = e.target.closest('[data-v]'); if (b) setSpan(b.dataset.v); });
+const MONEY_NAME = { USD: 'dollars', TRY: 'lira' };
+
 function renderStats() {
   const s = state.data.summary, c = state.currency, B = state.blind;
+  if (!SPANS.some(x => x[0] === state.span)) state.span = 'D';
+  const span = state.span, waiting = span !== 'D' && !movesKnown();
   const fromSales = s.sold_cost > 1e-9 ? s.realized / s.sold_cost : null;
-  const moved = state.data.holdings.filter(h => tone(h.day_change_pct));
-  const up = moved.filter(h => h.day_change_pct > 0).length, down = moved.length - up;
-  const most = moved.reduce((m, h) => (!m || Math.abs(h.day_change) > Math.abs(m.day_change) ? h : m), null);
-  const say = !moved.length ? 'No price changes yet today.'
+  const moved = state.data.holdings.map(h => ({ ...moveOf(h, span), h })).filter(m => tone(m.pct));
+  const up = moved.filter(m => m.pct > 0).length, down = moved.length - up;
+  const most = moved.reduce((a, m) => (!a || Math.abs(m.amount) > Math.abs(a.amount) ? m : a), null);
+  const say = waiting ? (movesFailed ? 'Couldn’t get the older prices. Tap ↻ to try again.' : 'Getting the older prices…')
+    : !moved.length ? (span === 'D' ? 'No price changes yet today.' : 'There is no price that far back for what you hold.')
     : `${moved.length > 1 ? (up && down ? `${up} went up and ${down} went down. ` : `All ${moved.length} that moved went ${up ? 'up' : 'down'}. `) : ''}` +
-      `${esc(most.display_symbol)} moved you the most: ${B ? toned(most.day_change_pct, pct(most.day_change_pct)) : toned(most.day_change, money(most.day_change, c, { sign: true, dp: 0 }))}.`;
+      `${esc(isFund(most.h.symbol) ? shortSym(most.h.symbol) : shortName(most.h.name))} moved you the most: ${B ? toned(most.pct, pct(most.pct)) : toned(most.amount, money(most.amount, c, { sign: true, dp: 0 }))}.`;
+  const since = span === 'D' ? 'Since the previous close.' : waiting ? '' : `Since ${fmtDate(state.returns.starts[span])}, in ${MONEY_NAME[c] || c}, for what you hold now.`;
   const extra = [s.sold_cost > 1e-9 && 'sales', s.dividends > 1e-9 && 'dividends'].filter(Boolean);
   const extras = extra.length ? 'with ' + andList(extra) : '';
   const fig = (label, value, v, more) => `<div class="fig"><dt>${label}</dt><dd class="${v == null ? '' : tone(v)}">${value}</dd><span class="more">${more}</span></div>`;
@@ -408,9 +481,13 @@ function renderStats() {
   ];
   $('#stats').innerHTML = `
     <div>
-      <div class="band-label">Today</div>
-      <div class="band-big"><span class="${tone(s.day_change_pct)}">${pct(s.day_change_pct)}</span>${B || !tone(s.day_change) ? '' : `<small class="${tone(s.day_change)}">${money(s.day_change, c, { sign: true, dp: 0 })}</small>`}</div>
+      <div class="spans" role="group" aria-label="Period">${SPANS.map(([v, , name]) => {
+        const m = moveOfAll(v);
+        return `<button type="button" data-v="${v}" class="${v === span ? 'active' : ''}" aria-pressed="${v === span}"><span>${name}</span>
+          <b class="${tone(m.pct)}">${pct(m.pct, { dp: Math.abs(m.pct) >= 0.0995 ? 1 : 2 })}</b>${B ? '' : `<small class="${tone(m.pct)}">${m.amount == null ? '' : money(m.amount, c, { sign: true, dp: 0 })}</small>`}</button>`;
+      }).join('')}</div>
       <p class="band-say">${say}</p>
+      <p class="band-foot">${since}</p>
     </div>
     <dl class="figs">${figs.join('')}</dl>`;
 }
@@ -420,7 +497,7 @@ function renderAllocation() {
   const d = state.data, c = state.currency;
   let rows = [], top = '', foot = '';
   if (state.alloc === 'stocks') {
-    rows = d.holdings.map(h => ({ tick: tick(h), name: shortName(h.name), full: h.name, symbol: h.symbol, fill: kindOf(h.symbol, h.market), weight: h.weight, value: h.value }));
+    rows = d.holdings.map(h => ({ mark: logo(h), name: label(h), full: h.name, symbol: h.symbol, fill: kindOf(h.symbol, h.market), weight: h.weight, value: h.value }));
     const parts = [['us', 'US'], ['tr', PHONE ? 'BIST' : 'Borsa Istanbul'], ['fund', 'Funds']].map(([k, name]) => [k, name, rows.reduce((s, r) => s + (r.fill === k ? r.weight : 0), 0)]).filter(p => p[2] > 0);
     if (parts.length > 1) top = `<div class="stack" aria-hidden="true">${parts.map(([k, , w]) => `<i class="${k}" style="flex:${w.toFixed(5)}"></i>`).join('')}</div>
       <div class="stack-legend">${parts.map(([k, name, w]) => `<span><i class="${k}"></i>${name} <b>${pct(w, { sign: false, dp: 1 })}</b></span>`).join('')}</div>`;
@@ -429,28 +506,29 @@ function renderAllocation() {
     const own = id => d.positions.reduce((s, p) => s + (p.account_id === id ? p.value : 0), 0);
     const list = d.by_account.map(a => (mkt ? { ...a, value: own(a.id) } : a)).filter(a => a.value > 0);
     const total = list.reduce((s, a) => s + a.value, 0);
-    rows = list.map(a => ({ tick: marketTick(a.market), name: a.name, fill: a.market === 'BIST' ? 'tr' : 'us', weight: mkt ? ratio(a.value, total) || 0 : a.weight, value: a.value }));
+    rows = list.map(a => ({ mark: marketTick(a.market), name: a.name, fill: a.market === 'BIST' ? 'tr' : 'us', weight: mkt ? ratio(a.value, total) || 0 : a.weight, value: a.value }));
     if (state.account && !mkt) foot = 'Shows all accounts, whatever the account filter is set to.';
   } else {
     rows = d.by_market.map(m => {
       const k = m.name === 'Funds' ? 'FUND' : m.name === 'Borsa Istanbul' ? 'BIST' : 'US';
-      return { tick: marketTick(k), name: MARKETS[k], fill: { FUND: 'fund', BIST: 'tr', US: 'us' }[k], weight: m.weight, value: m.value };
+      return { mark: marketTick(k), name: MARKETS[k], fill: { FUND: 'fund', BIST: 'tr', US: 'us' }[k], weight: m.weight, value: m.value };
     });
   }
   rows.sort((a, b) => b.weight - a.weight);   // every row is listed, smallest included: no "Other" group
   $('#allocList').innerHTML = rows.length ? top + rowList(rows.map(r => ({ ...r, v: r.weight,
-    val: `<b>${pct(r.weight, { sign: false, dp: 1 })}</b>`, small: state.blind ? '' : money(r.value, c, { compact: r.value >= 1e6 }) }))) +
+    val: `<b>${pct(r.weight, { sign: false, dp: 1 })}</b>`, small: state.blind ? '' : money(r.value, c, { compact: r.value >= 1e6 }) })), { cls: state.alloc === 'stocks' ? '' : 'chips' }) +
     (foot ? `<div class="rows-foot">${foot}</div>` : '') : '<div class="muted">Nothing to show.</div>';
 }
 const marketTick = m => tickText({ FUND: 'Funds', BIST: 'BIST', US: 'US' }[m], { FUND: 'fund', BIST: 'tr', US: 'us' }[m]);
 
-/* ---------- today, best first */
+/* ---------- how each one moved, best first */
 function renderMovers() {
-  const c = state.currency;
-  const list = [...state.data.holdings].sort((a, b) => (b.day_change_pct ?? -Infinity) - (a.day_change_pct ?? -Infinity));
-  $('#movers').innerHTML = rowList(list.map(h => ({
-    tick: tick(h), name: shortName(h.name), full: h.name, symbol: h.symbol, v: h.day_change_pct,
-    val: toned(h.day_change_pct, pct(h.day_change_pct)), small: state.blind || h.day_change == null ? '' : money(h.day_change, c, { sign: true }),
+  const c = state.currency, day = state.span === 'D';
+  seg($('#spanSeg'), SPANS, state.span, setSpan);
+  const list = state.data.holdings.map(h => ({ h, m: moveOf(h, state.span) })).sort((a, b) => (b.m.pct ?? -Infinity) - (a.m.pct ?? -Infinity));
+  $('#movers').innerHTML = rowList(list.map(({ h, m }) => ({
+    mark: logo(h), name: label(h), full: h.name, symbol: h.symbol, v: m.pct,
+    val: toned(m.pct, pct(m.pct)), small: state.blind || m.amount == null ? '' : money(m.amount, c, { sign: true, dp: day ? undefined : 0 }),
   })), { both: true });
 }
 
@@ -460,14 +538,14 @@ function maxWeight() { return Math.max(...state.data.holdings.map(h => h.weight)
 function holdingCols() {
   const c = state.currency, B = state.blind, mw = maxWeight();
   if (PHONE) return [
-    { key: 'display_symbol', label: 'Stock', l: true, render: r => `<div class="stock">${tick(r)}<span class="nm">${price(r.price, r.currency)} <span class="${tone(r.day_change_pct)}">${pct(r.day_change_pct)}</span></span></div>` },
+    { key: 'name', label: 'Stock', l: true, render: r => stockCell(r, price(r.price, r.currency)) },
     { key: 'value', label: B ? 'Share' : 'Value', render: r => (B ? '' : `<div class="cm">${money(r.value, c, { dp: 0 })}</div>`) +
         `<div class="${B ? 'cm' : 'cs'}">${pct(r.weight, { sign: false, dp: 1 })}</div>` },
     { key: B ? 'unrealized_pct' : 'unrealized', label: 'Profit', render: r => `<div class="cm ${tone(r.unrealized_pct)}">${pct(r.unrealized_pct)}</div>` +
         (B ? '' : `<div class="cs ${tone(r.unrealized)}">${money(r.unrealized, c, { sign: true, dp: 0 })}</div>`) },
   ];
   const cols = [
-    { key: 'display_symbol', label: 'Stock', l: true, render: r => stockCell(r,
+    { key: 'name', label: 'Stock', l: true, render: r => stockCell(r,
         state.group === 'combined' && r.accounts && r.accounts.length > 1 ? `in ${r.accounts.length} accounts` : '') },
   ];
   if (state.group === 'account') cols.push({ key: 'account', label: 'Account', l: true, render: r => `<span class="muted">${esc(r.account)}</span>` });
@@ -516,7 +594,7 @@ function renderHoldings() {
   t.innerHTML = `<thead><tr>${head}</tr></thead><tbody>${body}</tbody><tfoot><tr>${footCells}</tr></tfoot>`;
   t.querySelectorAll('th.sortable').forEach(th => th.addEventListener('click', () => {
     const k = th.dataset.key;
-    state.sort = state.sort.key === k ? { key: k, dir: -state.sort.dir } : { key: k, dir: ['display_symbol', 'account'].includes(k) ? 1 : -1 };
+    state.sort = state.sort.key === k ? { key: k, dir: -state.sort.dir } : { key: k, dir: ['name', 'account'].includes(k) ? 1 : -1 };
     prefs.set('sort', state.sort);
     renderHoldings();
   }));
@@ -556,10 +634,8 @@ function renderReturns() {
   const p = state.period, since = fmtDate(R.starts[p]);
   const items = d.holdings.map(h => ({ ...h, pct: (R.symbols[h.symbol] || {})[p] ?? null }))
     .sort((a, b) => (b.pct ?? -Infinity) - (a.pct ?? -Infinity));
-  const priced = items.filter(h => h.pct != null && h.value > 0), missing = items.filter(h => h.pct == null);
-  // What today's holdings were worth at the start of the period, had they been held all along
-  const now = priced.reduce((s, h) => s + h.value, 0), then = priced.reduce((s, h) => s + h.value / (1 + h.pct), 0);
-  const mine = priced.length ? now / then - 1 : null;
+  const missing = items.filter(h => h.pct == null);
+  const mine = together(items).pct;            // as if today's holdings had been held all along
   const you = { '': 'Your portfolio', US: 'Your US stocks', BIST: 'Your BIST stocks', FUND: 'Your funds' }[state.account] || scopeName();
   const others = R.compare.map(x => ({ name: x.name, pct: x.returns[p] ?? null, cls: 'other' })).filter(x => x.pct != null);
   const the = n => ({ Gold: 'gold', 'US dollar': 'the US dollar' }[n] || 'the ' + n);
@@ -580,13 +656,13 @@ function renderReturns() {
       </div>
       <div>
         ${rowList(compare.map(r => ({ name: r.name, v: r.pct, cls: r.cls, val: `<b>${pct(r.pct, { dp: 1 })}</b>` })), { both: true })}
-        <p class="band-foot">Price change since ${since}, in ${esc(R.currency === 'TRY' ? 'lira' : R.currency === 'USD' ? 'dollars' : R.currency)}, for what you hold now. Dividends aren’t counted.</p>
+        <p class="band-foot">Price change since ${since}, in ${esc(MONEY_NAME[R.currency] || R.currency)}, for what you hold now. Dividends aren’t counted.</p>
       </div>
     </section>
     <div class="card">
       <div class="card-head"><h2>Best to worst</h2></div>
-      ${rowList(items.map(h => ({ tick: tick(h), name: shortName(h.name), full: h.name, symbol: h.symbol, v: h.pct, val: toned(h.pct, pct(h.pct, { dp: 1 })) })), { both: true, cls: 'wide' })}
-      ${missing.length ? `<div class="rows-foot">No price on ${since} for ${esc(andList(missing.map(h => h.display_symbol)))}, so ${missing.length === 1 ? 'it isn’t' : 'they aren’t'} counted in the total.</div>` : ''}
+      ${rowList(items.map(h => ({ mark: logo(h), name: label(h), full: h.name, symbol: h.symbol, v: h.pct, val: toned(h.pct, pct(h.pct, { dp: 1 })) })), { both: true, cls: 'wide' })}
+      ${missing.length ? `<div class="rows-foot">No price on ${since} for ${esc(andList(missing.map(h => (isFund(h.symbol) ? shortSym(h.symbol) : shortName(h.name)))))}, so ${missing.length === 1 ? 'it isn’t' : 'they aren’t'} counted in the total.</div>` : ''}
     </div>`;
   grow = false;
   seg($('#periodSeg'), PERIODS, p, v => { state.period = v; prefs.set('period', v); grow = true; renderReturns(); });
@@ -704,9 +780,9 @@ async function openHolding(symbol) {
   const preferAcct = (accounts().find(a => a.market === (isTR(symbol) || isFund(symbol) ? 'BIST' : 'US')) || {}).id || '';
   $('#modalBody').innerHTML = `
     <div class="modal-head">
-      <div class="stock">${tick(d, 'lg')}
+      <div class="stock">${logo(d, 'lg')}
         <div><h2 title="${esc(d.name)}">${esc(shortName(d.name))}</h2>
-        <div class="sub">${esc(d.exchange)} · prices in ${esc(nc)}${row && row.accounts ? ' · ' + esc(row.accounts.join(', ')) : ''}</div></div></div>
+        <div class="sub">${esc(d.display_symbol)} · ${esc(d.exchange)} · prices in ${esc(nc)}${row && row.accounts ? ' · ' + esc(row.accounts.join(', ')) : ''}</div></div></div>
       <button class="close-x" data-close aria-label="Close">×</button>
     </div>
     <div class="modal-body">

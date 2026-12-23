@@ -41,18 +41,23 @@
   .phone .band .seg, .phone .watch-add .seg { width: 100%; }
   .phone .band .seg button, .phone .watch-add .seg button { flex: 1; padding-left: 4px; padding-right: 4px; }
 
-  /* tables: the ticker on the first line, its price or name under it */
-  .phone table.data .stock { flex-direction: column; align-items: flex-start; gap: 5px; }
+  /* tables: the logo, and the name with the price under it */
+  .phone table.data .stock { gap: 10px; }
+  .phone #holdingsTable { table-layout: fixed; }
+  .phone #holdingsTable th:nth-child(2) { width: 78px; }
+  .phone #holdingsTable th:nth-child(3) { width: 84px; }
   .phone table.data .stock > div { max-width: 100%; }
-  .phone table.data :is(.name, .nm) { max-width: 100%; font-size: 13px; }
+  .phone table.data .name { max-width: 100%; font-size: 14px; }
+  .phone table.data .nm { max-width: 100%; font-size: 13px; }
   .phone table.data :is(th, td) { padding-left: 4px; padding-right: 4px; }
   .phone table.data :is(th, td):first-child { padding-left: 0; }
   .phone table.data :is(th, td):last-child { padding-right: 0; }
   .phone #watchTable { table-layout: fixed; }
-  .phone #watchTable .name { font-weight: 400; color: var(--ink-2); }
+  .phone #watchTable .name { white-space: normal; line-height: 1.25; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
   .phone #watchTable th:nth-child(2) { width: 100px; }
-  .phone #watchTable th:nth-child(6) { width: 104px; }
+  .phone #watchTable th:nth-child(6) { width: 76px; }
   .phone #watchTable .tag { display: none; }
+  .phone .spark { width: 100%; max-width: 92px; }
   .phone .modal-head h2 { font-size: 18px; }
   .phone .px .right { width: 100%; }
   .phone .px .seg { margin-left: auto; }

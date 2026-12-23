@@ -322,6 +322,7 @@ window.PT_API = (() => {
       return { ...v, warnings: [...notices(), ...(own ? [] : ['This view comes with the next price update. Showing everything for now.']), ...v.warnings] };
     }
     if (url.pathname === '/api/watchlist') return snap.watchlist;
+    if (url.pathname === '/api/logos') return { logos: snap.logos || {} };
     if (url.pathname === '/api/returns') return (snap.returns || {})[q.get('currency') || 'USD'] || {};
     if (url.pathname === '/api/search') return { results: await search(q.get('q'), q.get('market')) };
     if (url.pathname === '/api/symbol') {

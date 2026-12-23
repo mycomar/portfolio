@@ -64,6 +64,11 @@ CREATE TABLE IF NOT EXISTS funds (       -- every Turkish fund, for searching by
     code  TEXT PRIMARY KEY,
     name  TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS logos (
+    symbol      TEXT PRIMARY KEY,
+    image       TEXT NOT NULL,       -- data:image/png;base64,... or '' when there is none
+    fetched_at  INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS history (
     symbol  TEXT NOT NULL,
     date    TEXT NOT NULL,

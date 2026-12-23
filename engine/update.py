@@ -21,6 +21,7 @@ import urllib.request
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 import edits
+import logos
 import market
 import phonecode
 import portfolio
@@ -32,6 +33,7 @@ CACHE_TABLES = {
     "history": ["symbol", "date", "close"],
     "history_meta": ["symbol", "start_date", "fetched_at"],
     "splits": ["symbol", "date", "ratio"],
+    "logos": ["symbol", "image", "fetched_at"],
 }
 MARKET_WARNINGS = ("Couldn't refresh", "No price for", "No price history")
 
@@ -226,8 +228,10 @@ def run(out, prev):
         if held and not fresh:
             print("::warning::No prices could be fetched this time. The phone keeps the last ones.")
             return
+        pictures = logos.logos(conn)        # inside the encrypted file, so the phone never asks anyone for them
         freeze()
         snap = snapshot(conn, warnings)
+        snap["logos"] = pictures
         snap.update(v=1, sent_at=data.get("sent_at"), generated_at=int(time.time()), changes=changes,
                     merged=sorted(merged))
         state = {t: [list(r) for r in conn.execute("SELECT %s FROM %s" % (",".join(c), t))]

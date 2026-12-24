@@ -15,8 +15,8 @@
   <link rel="manifest" href="manifest.webmanifest">
   <title>Portfolio</title>
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%232563c9'/><path d='M7 21l6-6 4 4 8-9' stroke='white' stroke-width='3' fill='none' stroke-linecap='round' stroke-linejoin='round'/></svg>">
-  <link rel="stylesheet" href="style.css?v=20261223105753">
-  <link rel="stylesheet" href="phone.css?v=20261223105753">
+  <link rel="stylesheet" href="style.css?v=20261224120356">
+  <link rel="stylesheet" href="phone.css?v=20261224120356">
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js" integrity="sha384-9nhczxUqK87bcKHh20fSQcTGD4qq5GhayNYSYWqwBkINBhOfQLg/P5HG5lF1urn4" crossorigin="anonymous" defer></script>
 </head>
 <body>
@@ -25,6 +25,7 @@
     <symbol id="i-overview" viewBox="0 0 24 24"><path d="M3 3v18h18"/><path d="M7 15l4-4 3 3 6-7"/></symbol>
     <symbol id="i-watch" viewBox="0 0 24 24"><path d="M12 3.5l2.6 5.3 5.9.9-4.3 4.1 1 5.8L12 16.9l-5.2 2.7 1-5.8-4.3-4.1 5.9-.9z"/></symbol>
     <symbol id="i-returns" viewBox="0 0 24 24"><path d="M5 20v-8M12 20V4M19 20v-5"/></symbol>
+    <symbol id="i-news" viewBox="0 0 24 24"><path d="M4 5h13v13.5a1.5 1.5 0 0 0 3 0V9h-3"/><path d="M4 5v13.5A1.5 1.5 0 0 0 5.5 20h13M7.5 9h6M7.5 12.5h6M7.5 16h4"/></symbol>
     <symbol id="i-accounts" viewBox="0 0 24 24"><path d="M3 9l9-5 9 5"/><path d="M5 10v8M9.7 10v8M14.3 10v8M19 10v8M3 20h18"/></symbol>
     <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
     <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.34-5.66M20 4v4h-4"/></symbol>
@@ -42,6 +43,7 @@
     <nav class="nav" aria-label="Sections">
       <button data-view="overview" title="Overview" aria-label="Overview" class="active"><svg class="i"><use href="#i-overview"/></svg><span>Overview</span></button>
       <button data-view="returns" title="Returns" aria-label="Returns"><svg class="i"><use href="#i-returns"/></svg><span>Returns</span></button>
+      <button data-view="news" title="News" aria-label="News"><svg class="i"><use href="#i-news"/></svg><span>News</span></button>
       <button data-view="watchlist" title="Watchlist" aria-label="Watchlist"><svg class="i"><use href="#i-watch"/></svg><span>Watchlist</span></button>
       <button data-view="accounts" title="Accounts" aria-label="Accounts"><svg class="i"><use href="#i-accounts"/></svg><span>Accounts</span></button>
     </nav>
@@ -121,6 +123,18 @@
         <div id="returnsBody"></div>
       </section>
 
+      <!-- NEWS -->
+      <section id="view-news" class="view" hidden>
+        <div class="news-bar">
+          <div class="seg" id="newsSeg" role="group" aria-label="Part"></div>
+          <div class="suggest" id="newsFind" hidden>
+            <input type="search" id="newsSym" placeholder="Look up any company" spellcheck="false" autocomplete="off" autocorrect="off" aria-label="Look up any company">
+            <div class="suggest-list" id="newsSug" hidden></div>
+          </div>
+        </div>
+        <div id="newsBody"></div>
+      </section>
+
       <!-- WATCHLIST -->
       <section id="view-watchlist" class="view" hidden>
         <form class="watch-add" id="watchAdd" autocomplete="off">
@@ -152,7 +166,8 @@
   <dialog id="modal"><div id="modalBody"></div></dialog>
   <div id="toast" role="status" aria-live="polite"></div>
 
-  <script src="phone.js?v=20261223105753"></script>
-  <script src="app.js?v=20261223105753"></script>
+  <script src="phone.js?v=20261224120356"></script>
+  <script src="news.js?v=20261224120356"></script>
+  <script src="app.js?v=20261224120356"></script>
 </body>
 </html>

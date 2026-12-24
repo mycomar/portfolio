@@ -324,6 +324,13 @@ window.PT_API = (() => {
     if (url.pathname === '/api/watchlist') return snap.watchlist;
     if (url.pathname === '/api/logos') return { logos: snap.logos || {} };
     if (url.pathname === '/api/returns') return (snap.returns || {})[q.get('currency') || 'USD'] || {};
+    // News, figures and markets come in the same file. One from before the News page doesn't have them yet
+    const part = { '/api/news': 'news', '/api/economy': 'economy', '/api/financials': 'financials', '/api/markets': 'markets' }[url.pathname];
+    if (part) return snap[part] || { later: true };
+    if (url.pathname === '/api/company') {
+      const s = q.get('symbol');
+      return snap.news || snap.financials ? { news: ((snap.news || {}).news || {})[s], figures: ((snap.financials || {}).figures || {})[s] } : { later: true };
+    }
     if (url.pathname === '/api/search') return { results: await search(q.get('q'), q.get('market')) };
     if (url.pathname === '/api/symbol') {
       const d = snap.details[q.get('symbol')];

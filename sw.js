@@ -1,7 +1,7 @@
 /* Keeps the app itself on the phone so it opens without a connection.
    The portfolio data is never stored here: phone.js keeps its encrypted copy. */
-const CACHE = 'portfolio-20261223105753';
-const CORE = ["./", "style.css?v=20261223105753", "phone.css?v=20261223105753", "phone.js?v=20261223105753", "app.js?v=20261223105753", "manifest.webmanifest", "funds.json", "apple-touch-icon.png", "icon-192.png", "icon-512.png", "https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"];
+const CACHE = 'portfolio-20261224120356';
+const CORE = ["./", "style.css?v=20261224120356", "phone.css?v=20261224120356", "phone.js?v=20261224120356", "news.js?v=20261224120356", "app.js?v=20261224120356", "manifest.webmanifest", "funds.json", "apple-touch-icon.png", "icon-192.png", "icon-512.png", "https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"];
 
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(CORE)).then(() => self.skipWaiting()));

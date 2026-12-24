@@ -27,7 +27,7 @@ async function api(path, opts = {}) {
 }
 
 /* ============================================================ state */
-const VIEWS = { overview: 'Overview', returns: 'Returns', watchlist: 'Watchlist', accounts: 'Accounts' };
+const VIEWS = { overview: 'Overview', returns: 'Returns', news: 'News', watchlist: 'Watchlist', accounts: 'Accounts' };
 const state = {
   view: prefs.get('view', 'overview'),
   currency: prefs.get('currency', 'USD'),
@@ -43,8 +43,11 @@ const state = {
   period: prefs.get('period', '1M'),
   span: prefs.get('span', 'D'),            // Overview: today, the past week or the past month
   watch: null,
+  newsTab: prefs.get('newsTab', 'companies'),
+  topic: prefs.get('topic', 'big'),        // News, Economy: which headlines
 };
 if (!VIEWS[state.view]) state.view = 'overview';
+if (!NEWS_NEEDS[state.newsTab]) state.newsTab = 'companies';
 if (state.sort.key === 'display_symbol') state.sort = { ...state.sort, key: 'name' };      // the lists show names now, not tickers
 const accounts = () => (state.data && state.data.accounts) || [];
 
@@ -218,6 +221,9 @@ async function refreshAll({ refresh = false } = {}) {
       renderReturns();
     } else if (state.view === 'watchlist') {
       renderWatchlist();
+    } else if (state.view === 'news') {
+      renderNews();
+      loadNews(refresh);
     } else {
       renderAccounts();
     }
@@ -248,7 +254,7 @@ async function loadMoves() {
 let logos = {}, logosComing = false;
 const logoSheet = document.head.appendChild(document.createElement('style'));
 async function loadLogos() {
-  const shown = [...state.data.holdings, ...state.data.closed, ...((state.watch && state.watch.items) || [])];
+  const shown = [...state.data.holdings, ...state.data.closed, ...((state.watch && state.watch.items) || []), ...((newsData.news && newsData.news.companies) || [])];
   if (logosComing || shown.every(r => r.symbol in logos)) return;
   logosComing = true;
   try {
@@ -265,6 +271,7 @@ function renderCurrent() {
   if (state.view === 'overview') renderOverview();
   else if (state.view === 'returns') renderReturns();
   else if (state.view === 'watchlist') renderWatchlist();
+  else if (state.view === 'news') renderNews();
   else renderAccounts();
 }
 
@@ -303,7 +310,7 @@ function updateFilters() {
   const scoped = v === 'overview' || v === 'returns';
   $('#marketSeg').hidden = !scoped || !$('#marketSeg').dataset.both;
   $('#accountFilter').hidden = !scoped || state.account === 'FUND' || (accounts().length < 2 && !state.account);
-  $('#ccySeg').hidden = v === 'watchlist';
+  $('#ccySeg').hidden = v === 'watchlist' || v === 'news';
 }
 $('#accountFilter').addEventListener('change', e => {
   // "All … accounts" keeps the chosen market; picking one account narrows to it
@@ -332,6 +339,8 @@ function renderHead() {
     const n = state.watch ? state.watch.items.length : 0;
     bits.push(`Following ${n}`);
     if (!PHONE) bits.push('Prices in each one’s own currency');
+  } else if (state.view === 'news') {
+    bits.push(newsTime() ? `${state.newsTab === 'markets' ? 'Prices' : 'Updated'} ${newsTime()}` : 'Companies, economy and markets');
   } else {
     const n = accounts().length;
     bits.push(`${n} ${n === 1 ? 'account' : 'accounts'}`);
@@ -794,6 +803,7 @@ async function openHolding(symbol) {
       <div class="chart-box"><canvas id="detailChart"></canvas></div>
       <div class="stats-grid">${stats}</div>
       ${splitNote}
+      <section id="companyPart"></section>
       ${owned ? `<details class="entries" ${entriesOpen ? 'open' : ''}><summary>What you entered (${d.transactions.length})</summary>
       <div class="table-wrap"><table class="data">
         <thead><tr><th class="l">Date</th><th class="l">Account</th><th class="l">Type</th><th>Shares</th><th>Price</th><th>Fees / amount</th><th class="l">Notes</th><th></th></tr></thead>
@@ -803,7 +813,8 @@ async function openHolding(symbol) {
     <div class="modal-foot">
       ${owned
         ? (row && row.shares > 0 ? `<button class="btn" data-action="edit-shares" data-symbol="${esc(d.symbol)}">Edit shares</button>` : '')
-        : `<button class="link-btn danger" data-unwatch="${esc(d.symbol)}">Remove from watchlist</button><span class="spacer"></span>
+        : `${d.watched === false ? `<button class="btn" data-watch="${esc(d.symbol)}">${icon('watch')}Add to watchlist</button>`
+          : `<button class="link-btn danger" data-unwatch="${esc(d.symbol)}">Remove from watchlist</button>`}<span class="spacer"></span>
            <button class="btn" data-action="add-holdings" data-symbol="${esc(d.symbol)}" data-account="${preferAcct}">${icon('plus')}Add to holdings</button>`}
       <button class="btn primary" data-close>Done</button>
     </div>`;
@@ -813,7 +824,17 @@ async function openHolding(symbol) {
   $$('#modalBody [data-edit]').forEach(b => b.addEventListener('click', () => txnForm(byId[b.dataset.edit])));
   $$('#modalBody [data-del]').forEach(b => b.addEventListener('click', () => deleteTxn(byId[b.dataset.del], () => openHolding(symbol))));
   $$('#modalBody [data-unwatch]').forEach(b => b.addEventListener('click', () => whenAllowed(() => { closeModal(); unwatch(b.dataset.unwatch); })));
+  $$('#modalBody [data-watch]').forEach(b => b.addEventListener('click', () => whenAllowed(async () => {
+    b.disabled = true;
+    try {
+      const r = await api('/api/watchlist', { method: 'POST', body: { symbol, market: isTR(symbol) ? 'BIST' : 'US' } });
+      if (!r.pending) toast(`Watching ${shortName(d.name)}`);
+      if (detailSymbol === symbol) openHolding(symbol);
+      refreshAll();
+    } catch (e) { b.disabled = false; alert(e.message); }
+  })));
   renderDetailChart(d, row && row.shares > 0 ? row.avg_cost : null);
+  loadCompany(d);
 }
 
 function renderDetailChart(d, cost) {
@@ -949,7 +970,7 @@ async function addWatch() {
 }
 
 /* ============================================================ symbol suggestions */
-// `market` says where to look: 'US', 'BIST' (stocks and funds) or 'FUND'
+// `market` says where to look: 'US', 'BIST' (stocks and funds), 'FUND' or 'ANY' (US and Istanbul stocks)
 // Gets the list of funds ready, so the first search doesn't have to wait for it
 function loadFunds() {
   if (loadFunds.done || !accounts().some(a => a.market === 'BIST')) return;
@@ -969,7 +990,8 @@ function attachSuggest(input, box, { market, onPick }) {
     try { found = (await api(`/api/search?q=${encodeURIComponent(q)}&market=${market()}`)).results; } catch { found = []; }
     clearTimeout(slow);
     if (input.value.trim() !== q) return;
-    if (market() === 'US') results = found.sort((x, y) => x.symbol.includes('.') - y.symbol.includes('.')).slice(0, 7);
+    if (market() === 'ANY') results = found.filter(r => isTR(r.symbol) || !r.symbol.includes('.')).slice(0, 7);
+    else if (market() === 'US') results = found.sort((x, y) => x.symbol.includes('.') - y.symbol.includes('.')).slice(0, 7);
     else {
       // The fund with exactly that code, then a few Istanbul stocks, then the other funds
       const exact = found.filter(r => isFund(r.symbol) && shortSym(r.symbol) === q.toUpperCase()), funds = found.filter(r => isFund(r.symbol) && !exact.includes(r));
@@ -998,6 +1020,7 @@ function attachSuggest(input, box, { market, onPick }) {
   input.addEventListener('blur', () => setTimeout(() => { box.hidden = true; }, 120));
 }
 
+attachSuggest($('#newsSym'), $('#newsSug'), { market: () => 'ANY', onPick: r => { $('#newsSym').value = ''; openHolding(r.symbol); } });
 attachSuggest($('#watchSym'), $('#watchSug'), {
   market: () => state.watchMarket,
   onPick: r => {

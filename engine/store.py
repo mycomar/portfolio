@@ -69,6 +69,11 @@ CREATE TABLE IF NOT EXISTS logos (
     image       TEXT NOT NULL,       -- data:image/png;base64,... or '' when there is none
     fetched_at  INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS reports (     -- news, company figures and interest rates, as last read
+    key         TEXT PRIMARY KEY,        -- news:AAPL, figures:AAPL, feed:TCMB, rate:US
+    body        TEXT NOT NULL,           -- JSON
+    fetched_at  INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS history (
     symbol  TEXT NOT NULL,
     date    TEXT NOT NULL,

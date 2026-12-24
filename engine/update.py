@@ -21,8 +21,10 @@ import urllib.request
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 import edits
+import financials
 import logos
 import market
+import news
 import phonecode
 import portfolio
 from market import MarketData, MarketError, fx_symbol
@@ -34,6 +36,7 @@ CACHE_TABLES = {
     "history_meta": ["symbol", "start_date", "fetched_at"],
     "splits": ["symbol", "date", "ratio"],
     "logos": ["symbol", "image", "fetched_at"],
+    "reports": ["key", "body", "fetched_at"],
 }
 MARKET_WARNINGS = ("Couldn't refresh", "No price for", "No price history")
 
@@ -135,6 +138,32 @@ def fetch_everything(conn):
     return md.warnings
 
 
+def read_news(conn):
+    """News, company figures, interest rates and markets, in the form the pages ask for. A part that can't be read is left out:
+    the phone still gets its prices."""
+    companies = portfolio.followed(conn)
+    symbols = [c["symbol"] for c in companies]
+
+    def about_companies():
+        got, failed, at = news.companies(conn, symbols)
+        return {"companies": companies, "news": got, "failed": failed, "updated_at": at}
+
+    def figures():
+        got, failed, at = financials.of(conn, symbols)
+        return {"companies": companies, "figures": got, "failed": failed, "updated_at": at}
+
+    out = {}
+    for name, read in (("news", about_companies), ("economy", lambda: news.economy(conn)), ("financials", figures),
+                       ("markets", lambda: portfolio.markets(conn, force=True))):
+        try:
+            part = read()
+            json.dumps(part, allow_nan=False)        # something unreadable in it would stop the whole file
+            out[name] = part
+        except Exception:
+            conn.rollback()
+    return out
+
+
 def freeze():
     """From here on only the saved prices are used, so every view agrees and nothing is fetched twice."""
     def offline(*_):
@@ -175,13 +204,15 @@ def snapshot(conn, warnings):
 
 
 def check_prices():
-    """Can prices be read from here? Always asks for the same two indexes and one well-known fund, whatever is held."""
+    """Can prices and news be read from here? Always asks for the same two indexes, one well-known fund and two companies, whatever is held."""
     for s in ("^GSPC", "XU100.IS", "TI2.FON"):
         try:
             market.fetch_quote(s)
             print("Price check %s: ok" % s)
         except MarketError as e:
             print("::warning::Price check %s failed: %s" % (s, e))
+    for name, got in news.check():
+        print("News check %s: %s" % (name, got))
 
 
 def run(out, prev):
@@ -229,8 +260,9 @@ def run(out, prev):
             print("::warning::No prices could be fetched this time. The phone keeps the last ones.")
             return
         pictures = logos.logos(conn)        # inside the encrypted file, so the phone never asks anyone for them
+        about = read_news(conn)
         freeze()
-        snap = snapshot(conn, warnings)
+        snap = dict(snapshot(conn, warnings), **about)
         snap["logos"] = pictures
         snap.update(v=1, sent_at=data.get("sent_at"), generated_at=int(time.time()), changes=changes,
                     merged=sorted(merged))

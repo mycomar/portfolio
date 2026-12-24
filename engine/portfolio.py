@@ -19,6 +19,16 @@ RANGES = {"1M": 31, "3M": 92, "6M": 183, "1Y": 365, "3Y": 1096, "5Y": 1827}
 # What the Returns page compares with
 COMPARE = [("GC=F", "Gold"), ("XU100.IS", "BIST 100"), ("^GSPC", "S&P 500")]
 PERIODS = ("1W", "1M", "3M", "YTD", "1Y")
+# The markets on the News page: group, symbol, name. A yield moves in points, the others in percent
+MARKETS = [
+    ("Stocks", "^GSPC", "S&P 500"), ("Stocks", "^IXIC", "Nasdaq"), ("Stocks", "^DJI", "Dow Jones"),
+    ("Stocks", "XU100.IS", "BIST 100"), ("Stocks", "XU030.IS", "BIST 30"), ("Stocks", "XBANK.IS", "BIST Banks"),
+    ("Currencies", "USDTRY=X", "Dollar in lira"), ("Currencies", "EURTRY=X", "Euro in lira"), ("Currencies", "EURUSD=X", "Euro in dollars"),
+    ("Gold, oil and more", "GC=F", "Gold, ounce"), ("Gold, oil and more", "GRAM", "Gold, gram in lira"), ("Gold, oil and more", "BZ=F", "Brent oil, barrel"),
+    ("Gold, oil and more", "BTC-USD", "Bitcoin"), ("Gold, oil and more", "^TNX", "US 10-year interest"),
+]
+MARKET_SYMBOLS = [s for _, s, _ in MARKETS if s != "GRAM"]
+OUNCE = 31.1034768      # grams
 
 
 def display_symbol(sym):
@@ -537,6 +547,33 @@ def returns(conn, display_ccy="USD"):
             "symbols": {s: of(s) for s in held}, "compare": compare, "warnings": md.warnings}
 
 
+def markets(conn, force=False):
+    """Indexes, currencies, gold and the like: the price now and how it moved, each in its own currency."""
+    md = MarketData(conn)
+    quotes = md.quotes(MARKET_SYMBOLS, force=force)
+    md.ensure_history(MARKET_SYMBOLS, (dt.date.today() - dt.timedelta(days=372)).isoformat())
+    hist = md.history(MARKET_SYMBOLS)
+    starts = {p: period_start(p) for p in ("1W", "1M", "YTD", "1Y")}
+
+    def prices(s):
+        """Now, at the previous close, and at the start of each period."""
+        if s == "GRAM":
+            gold, lira = prices("GC=F"), prices("USDTRY=X")
+            return {k: gold[k] * lira[k] / OUNCE if gold[k] and lira[k] else None for k in gold}
+        q = quotes.get(s) or {}
+        return dict({p: _close_at(hist[s], d) for p, d in starts.items()}, now=q.get("price"), D=q.get("prev_close"))
+
+    items = []
+    for group, s, name in MARKETS:
+        p = prices(s)
+        points = s == "^TNX"
+        change = lambda then: None if not p["now"] or not then else round(p["now"] - then if points else p["now"] / then - 1, 6)
+        ccy = {"GRAM": "TRY", "GC=F": "USD", "BZ=F": "USD", "BTC-USD": "USD"}.get(s)
+        items.append({"group": group, "symbol": s, "name": name, "price": p["now"], "currency": ccy, "points": points,
+                      "moves": {k: change(p[k]) for k in ("D", "1W", "1M", "YTD", "1Y")}})
+    return {"items": items, "updated_at": max((q.get("fetched_at") or 0 for q in quotes.values()), default=0), "warnings": md.warnings}
+
+
 def symbol_detail(conn, symbol, display_ccy="USD"):
     txns = load_txns(conn, symbol=symbol)
     one_year_ago = (dt.date.today() - dt.timedelta(days=365)).isoformat()
@@ -582,7 +619,32 @@ def _watch_detail(conn, symbol, since):
         "price": q.get("price"), "prev_close": q.get("prev_close"),
         "history": {"dates": hd[i:], "closes": [round(c, 6) for c in hc[i:]]},
         "splits": [], "transactions": [],
+        "watched": conn.execute("SELECT 1 FROM watchlist WHERE symbol=?", (symbol,)).fetchone() is not None,
     }
+
+
+def followed(conn):
+    """The companies held now or watched, for news and figures. Funds aren't companies."""
+    left, splits = {}, {}
+    for r in conn.execute("SELECT symbol, date, ratio FROM splits"):
+        splits.setdefault(r["symbol"], []).append((r["date"], r["ratio"]))
+    for r in conn.execute("SELECT symbol, type, shares, split_adjusted, date FROM transactions"):
+        n = r["shares"] * {"BUY": 1, "SELL": -1}.get(r["type"], 0)
+        for day, ratio in splits.get(r["symbol"], []):
+            if day > r["date"] and not r["split_adjusted"]:
+                n *= ratio
+        left[r["symbol"]] = left.get(r["symbol"], 0) + n
+    held = sorted(s for s, n in left.items() if n > 1e-6)
+    watched = [r[0] for r in conn.execute("SELECT symbol FROM watchlist ORDER BY added_at, symbol")]
+    info = {r["symbol"]: r for r in conn.execute("SELECT symbol, name, exchange FROM symbols")}
+    out = []
+    for s in dict.fromkeys(held + watched):
+        if is_fund(s):
+            continue
+        q = info.get(s)
+        out.append({"symbol": s, "display_symbol": display_symbol(s), "name": (q and q["name"]) or display_symbol(s),
+                    "market": market_label(s, (q and q["exchange"]) or ""), "held": s in held})
+    return out
 
 
 def watchlist(conn):

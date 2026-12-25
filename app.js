@@ -106,7 +106,9 @@ const shortName = s => String(s || '')
   .replace(/\s+(Anonim\s+([SŞ]irketi|Ortakl[iı][gğ][iı])|(T\.\s?)?A\.\s?[SŞOÖ]\.?)$/i, '')
   .replace(/\s+Sanayi(i)?(\s+ve\s+Ticaret)?$/i, '') || String(s || '');
 // What a stock or fund is called in the lists. Funds of one bank share its logo and have long names, so their code comes first.
-const label = r => (isFund(r.symbol) ? shortSym(r.symbol) + ' · ' : '') + shortName(r.name);
+// The logo already says whose it is, so "Yapı Kredi Portföy" is left out: "YLB · Para Piyasası Fonu".
+const fundName = s => String(s || '').replace(/^.+?\s(Portföy(\s+Yönetimi)?(\s+A\.Ş\.)?|A\.Ş\.)\s+(?=.{4})/, '');
+const label = r => (isFund(r.symbol) ? `${shortSym(r.symbol)} · ${fundName(r.name)}` : shortName(r.name));
 const stockCell = (r, sub, extra = '') =>
   `<div class="stock">${logo(r)}<div><div class="name-line"><div class="name" title="${esc(r.name)}">${esc(label(r))}</div>${extra}</div>${sub ? `<span class="nm">${esc(sub)}</span>` : ''}</div></div>`;
 const wbar = (r, max) => `<span class="wbar"><i class="${kindOf(r.symbol, r.market)}" style="width:${Math.min(100, (r.weight || 0) / max * 100).toFixed(1)}%"></i></span>`;
@@ -406,7 +408,7 @@ function noFunds(el) {
   const show = state.account === 'FUND' && !state.data.holdings.length;
   $(el).hidden = !show && el === '#noFunds';
   if (show) $(el).innerHTML = `<div class="card onboard">${icon('returns', 'i big-i')}<h2>Follow your funds here</h2>
-    <p>Add a fund by its 3-character code, like <b>TI2</b>, or search for its name. Prices come from TEFAS once a day.</p>
+    <p>Search for a fund by its name or its code. Type your bank’s name, like <b>Yapı Kredi</b>, to see all of its funds. Prices come from TEFAS once a day.</p>
     <div class="steps"><button class="btn primary" data-action="add-holdings">${icon('plus')}Add a fund</button>
       <button class="btn" data-action="watch-fund">${icon('watch')}Just watch one</button></div></div>`;
   return show;
@@ -893,7 +895,7 @@ function buildWatchMarket() {
     $('#watchSym').focus();
   });
   if (state.watchMarket !== 'US') loadFunds();
-  const eg = { US: 'stock', BIST: 'stock', FUND: 'fund' }[state.watchMarket], ex = { US: 'NVDA', BIST: 'ASELS', FUND: 'TI2' }[state.watchMarket];
+  const eg = { US: 'stock', BIST: 'stock', FUND: 'fund' }[state.watchMarket], ex = { US: 'NVDA', BIST: 'ASELS', FUND: 'YLB' }[state.watchMarket];
   $('#watchSym').placeholder = `Add a ${eg}${PHONE ? '' : ' to watch'}, e.g. ${ex}`;
 }
 
@@ -991,15 +993,20 @@ function attachSuggest(input, box, { market, onPick }) {
     clearTimeout(slow);
     if (input.value.trim() !== q) return;
     if (market() === 'ANY') results = found.filter(r => isTR(r.symbol) || !r.symbol.includes('.')).slice(0, 7);
-    else if (market() === 'US') results = found.sort((x, y) => x.symbol.includes('.') - y.symbol.includes('.')).slice(0, 7);
+    else if (market() === 'US') {
+      // Turkish funds too when no US stock fits: picking one chooses a lira account
+      const us = found.filter(r => !isFund(r.symbol)).sort((x, y) => x.symbol.includes('.') - y.symbol.includes('.')).slice(0, 7);
+      results = us.some(r => !r.symbol.includes('.')) ? us : [...us, ...found.filter(r => isFund(r.symbol))];
+    }
     else {
-      // The fund with exactly that code, then a few Istanbul stocks, then the other funds
-      const exact = found.filter(r => isFund(r.symbol) && shortSym(r.symbol) === q.toUpperCase()), funds = found.filter(r => isFund(r.symbol) && !exact.includes(r));
+      // The fund with exactly that code (or the bank's own code for it), then a few Istanbul stocks, then all the other funds
+      const exact = found.filter(r => isFund(r.symbol) && [shortSym(r.symbol), r.exchange, 'YF' + shortSym(r.symbol)].includes(q.toUpperCase())), funds = found.filter(r => isFund(r.symbol) && !exact.includes(r));
       const stocks = found.filter(r => isTR(r.symbol));
-      results = [...exact, ...stocks.slice(0, funds.length ? 4 : 7), ...funds].slice(0, 7);
+      results = [...exact, ...stocks.slice(0, funds.length ? 4 : 7), ...funds];
     }
     hl = -1;
-    box.innerHTML = results.map((r, i) => `<button type="button" data-i="${i}"><b>${esc(isFund(r.symbol) ? shortSym(r.symbol) : r.symbol)}</b><span class="nm2">${esc(r.name)}</span><span class="ex">${esc(r.exchange)}</span></button>`).join('');
+    box.scrollTop = 0;
+    box.innerHTML = results.map((r, i) => `<button type="button" data-i="${i}" class="${isFund(r.symbol) ? 'fund' : ''}"><b>${esc(isFund(r.symbol) ? shortSym(r.symbol) : r.symbol)}</b><span class="nm2">${esc(r.name)}</span><span class="ex">${esc(r.exchange)}</span></button>`).join('');
     box.hidden = !results.length || dismissed || document.activeElement !== input;
   }, 250);
   const pick = i => { const r = results[i]; if (!r) return; box.hidden = true; onPick(r); };
@@ -1014,6 +1021,7 @@ function attachSuggest(input, box, { market, onPick }) {
       e.preventDefault();
       hl = (hl + (e.key === 'ArrowDown' ? 1 : -1) + btns.length) % btns.length;
       btns.forEach((b, i) => b.classList.toggle('hl', i === hl));
+      btns[hl].scrollIntoView({ block: 'nearest' });
     } else if (e.key === 'Enter' && hl >= 0) { e.preventDefault(); pick(hl); }
     else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); box.hidden = true; }
   });
@@ -1356,6 +1364,7 @@ function holdingsForm(presetAccount, presetSymbol) {
         <div class="note" style="margin-top:12px">
           <b>Avg cost</b> is the average price you paid per share, in ₺ for Borsa Istanbul and funds and in $ for US stocks, as your broker shows it.
           Bonus issues and splits are already included in what your broker shows, so nothing is adjusted.
+          <br><b>For a fund</b>, search by its name or code, and type how many units you have (<i>adet</i>) and the average price you paid for one (<i>maliyet</i>). Funds go in a lira account.
         </div>
         <div class="form-error" id="hErr"></div>
       </div>
@@ -1366,7 +1375,7 @@ function holdingsForm(presetAccount, presetSymbol) {
   const market = () => accts.find(a => String(a.id) === $('#hAcct').value)?.market;
   let held = [];     // what each account already has, to say so instead of silently adding to it
   api(`/api/portfolio?currency=${state.currency}&account=`).then(d => { held = d.positions.filter(p => p.shares > 0); }).catch(() => {});
-  const symHint = () => (market() !== 'BIST' ? 'e.g. AAPL' : state.account === 'FUND' ? 'e.g. TI2' : 'e.g. THYAO, or fund TI2');
+  const symHint = () => (market() !== 'BIST' ? 'e.g. AAPL, or a fund’s name' : state.account === 'FUND' ? 'Name or code of the fund' : 'e.g. THYAO, or a fund’s name');
   const ccyHint = () => {
     const c = market() === 'BIST' ? '₺' : '$';
     $('#hTable .ccy').textContent = `(${c})`;
@@ -1384,7 +1393,16 @@ function holdingsForm(presetAccount, presetSymbol) {
     ccyHint();
     attachSuggest($('.h-sym', tr), $('.suggest-list', tr), {
       market: () => market() || 'US',
-      onPick: r => { $('.h-sym', tr).value = market() === 'BIST' ? shortSym(r.symbol) : r.symbol; lookupRow(tr); $('.h-sh', tr).focus(); },
+      onPick: r => {
+        const lira = accts.find(a => a.market === 'BIST');
+        if (isFund(r.symbol) && market() !== 'BIST' && lira && rowsEls().every(x => x === tr || isBlank(x))) {
+          $('#hAcct').value = lira.id;                 // a fund can't be in a dollar account
+          toast(`Funds go in a lira account, so ${lira.name} is chosen`);
+          rowsEls().forEach(x => { $('.h-sym', x).placeholder = symHint(); });
+          ccyHint();
+        }
+        $('.h-sym', tr).value = market() === 'BIST' ? shortSym(r.symbol) : r.symbol; lookupRow(tr); $('.h-sh', tr).focus();
+      },
     });
     return tr;
   }
@@ -1400,7 +1418,7 @@ function holdingsForm(presetAccount, presetSymbol) {
       const q = await api(`/api/quote?symbol=${encodeURIComponent(s)}&account=${$('#hAcct').value}`);
       if (inp.value.trim() !== s) return;
       const has = held.find(p => String(p.account_id) === $('#hAcct').value && p.symbol === q.symbol);
-      st.textContent = (q.unknown ? 'This is checked after you save' : q.name + (q.price ? ` · now ${price(q.price, q.currency)}` : '')) +
+      st.textContent = (q.unknown ? 'This is checked after you save' + (q.fund ? `. If you mean the fund “${q.fund}”, choose a lira account.` : '') : q.name + (q.price ? ` · now ${price(q.price, q.currency)}` : '')) +
         (has ? `. You already hold ${qty(has.shares)} here; this adds more.` : '');
       st.className = 'h-status muted';
       tr.classList.remove('bad');

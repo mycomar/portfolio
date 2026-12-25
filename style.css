@@ -571,12 +571,13 @@ dialog::backdrop { background: rgba(0, 0, 0, .32); }
 .suggest { position: relative; }
 .suggest-list {
   position: absolute; left: 0; right: 0; top: calc(100% + 4px); z-index: 5; background: var(--surface); min-width: 300px;
-  border-radius: 12px; box-shadow: 0 10px 34px rgba(0,0,0,.2), 0 0 0 1px var(--border); max-height: 260px; overflow: auto; padding: 4px;
+  border-radius: 12px; box-shadow: 0 10px 34px rgba(0,0,0,.2), 0 0 0 1px var(--border); max-height: 300px; overflow: auto; overscroll-behavior: contain; padding: 4px;
 }
 .suggest-list button { display: flex; width: 100%; text-align: left; gap: 8px; border: 0; background: none; padding: 8px 10px; cursor: pointer; border-radius: 8px; align-items: baseline; }
 .suggest-list button:hover, .suggest-list button.hl { background: var(--accent-wash); }
 .suggest-list .wait { padding: 8px 10px; color: var(--ink-2); }
 .suggest-list .nm2 { color: var(--ink-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.suggest-list .fund .nm2 { white-space: normal; line-height: 1.35; }      /* funds of one bank differ only at the end of their names */
 .suggest-list .ex { margin-left: auto; color: var(--ink-3); font-size: 12px; white-space: nowrap; }
 .px { display: flex; align-items: flex-end; justify-content: space-between; gap: 10px 16px; flex-wrap: wrap; margin-bottom: 12px; }
 .px b { font: 700 32px/1.1 var(--round); font-variant-numeric: tabular-nums; margin-right: 10px; }

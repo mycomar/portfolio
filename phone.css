@@ -57,7 +57,7 @@
   .phone table.data :is(th, td):first-child { padding-left: 0; }
   .phone table.data :is(th, td):last-child { padding-right: 0; }
   .phone #watchTable { table-layout: fixed; }
-  .phone #watchTable .name { white-space: normal; line-height: 1.25; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+  .phone #holdingsTable .stock:has(.mark.fund) .name, .phone #watchTable .name { white-space: normal; line-height: 1.25; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
   .phone #watchTable th:nth-child(2) { width: 100px; }
   .phone #watchTable th:nth-child(6) { width: 76px; }
   .phone #watchTable .tag { display: none; }

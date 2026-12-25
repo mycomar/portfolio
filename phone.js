@@ -345,29 +345,38 @@ window.PT_API = (() => {
   function symbolFor(text, account) {
     const s = String(text || '').toUpperCase().replace(/\s/g, '');
     if (!account || account.market === 'US' || s.includes('.')) return s;
+    const own = (funds || []).find(f => f[2] === s);                // Yapı Kredi's own codes: YFBL1 is YLB, YFYSH is YSH
+    if (own || /^YF[A-Z0-9]{3}$/.test(s)) return (own ? own[0] : s.slice(2)) + '.FON';
     return s + (account.market === 'FUND' || /^[A-Z0-9]{3}$/.test(s) ? '.FON' : '.IS');      // funds have 3 characters, stocks 4 or more
   }
-  // Every Turkish fund's code and name: a public list that comes with the app (funds.json)
+  // Every Turkish fund's code and name, and its bank's own code when that is another one: a public list that comes with the app (funds.json)
   let funds = null;
   const allFunds = async () => funds || (funds = await fetch('funds.json').then(r => r.json()).catch(() => null)) || [];
   const fold = s => s.replace(/[İI]/g, 'i').toLowerCase().replace(/[ışğçöüâ]/g, c => 'isgcoua'['ışğçöüâ'.indexOf(c)]);
   async function search(text, market) {
     const words = fold(text || '').split(/\s+/).filter(Boolean);
     if (!words.length) { await allFunds(); return []; }
-    const match = (code, name) => { const c = fold(code), n = fold(name); return words.every(w => c.startsWith(w) || n.includes(w)); };
+    const match = (code, name, bank = '') => {
+      const c = fold(code), n = fold(name), b = fold(bank), joined = n.replace(/ /g, '');           // "yapıkredi" is found too
+      return words.every(w => c.startsWith(w) || b.startsWith(w) || 'yf' + c === w
+        || (w.length > 2 ? n.includes(w) || joined.includes(w) : (' ' + n).includes(' ' + w)));           // two letters only as the start of a word: "iş" isn't "hisse"
+    };
     const known = Object.values(snap.details).filter(d => !/\.FON$/.test(d.symbol) && (market === 'BIST') === /\.IS$/.test(d.symbol) && match(d.display_symbol, d.name))
       .map(d => ({ symbol: d.symbol, name: d.name, exchange: d.exchange }));
-    if (market === 'US') return known;
-    const list = (await allFunds()).filter(([c, n]) => match(c, n)).sort(([a], [b]) => fold(b).startsWith(words[0]) - fold(a).startsWith(words[0]));
-    return [...(market === 'FUND' ? [] : known), ...list.slice(0, 7).map(([c, n]) => ({ symbol: c + '.FON', name: n, exchange: 'Fund' }))];
+    const first = f => (fold(f[0]).startsWith(words[0]) ? 2 : 0) + (fold(f[1]).replace(/ /g, '').startsWith(words.join('')) ? 1 : 0) - (/ ozel fon/.test(fold(f[1])) ? 0.5 : 0);       // funds made for one customer come last
+    const list = (await allFunds()).filter(f => match(...f)).sort((a, b) => first(b) - first(a) || fold(a[1]).localeCompare(fold(b[1])));
+    return [...(market === 'FUND' ? [] : known), ...list.slice(0, 300).map(([c, n, b]) => ({ symbol: c + '.FON', name: n, exchange: b || 'Fund' }))];
   }
   // Prices can't be looked up from a web page, so only stocks already in the file are recognised right away
   async function knownStock(text, account) {
+    await allFunds();
     const symbol = symbolFor(text, account), d = snap.details[symbol];
     if (d) return { symbol, name: d.name, price: d.price, currency: d.currency };
     const fund = /\.FON$/.test(symbol) && (await allFunds()).find(([c]) => c + '.FON' === symbol);
     if (!fund && funds && /\.FON$/.test(symbol)) throw new Error('There is no fund with that code. Check its 3 characters.');
-    return fund ? { symbol, name: fund[1] } : { symbol, unknown: true };
+    if (fund) return { symbol, name: fund[1] };
+    const meant = account.market === 'US' && funds && funds.find(f => symbolFor(text, { market: 'BIST' }) === f[0] + '.FON');     // some US tickers are a fund's code too
+    return { symbol, unknown: true, fund: meant ? meant[1] : '' };
   }
   async function addHoldings(body) {
     const account = accountOf(body.account_id), rows = [], errors = {};
@@ -375,7 +384,7 @@ window.PT_API = (() => {
     body.rows.forEach((r, i) => {
       if (![r.symbol, r.shares, r.price].some(v => String(v || '').trim())) return;
       const symbol = String(r.symbol || '').toUpperCase().replace(/\s/g, ''), shares = toNum(r.shares), price = toNum(r.price);
-      if (!/^[A-Z0-9][A-Z0-9.-]*$/.test(symbol)) errors[i] = account.market === 'BIST' ? 'enter a ticker like THYAO, or a fund’s code like TI2' : 'enter the stock’s ticker, like AAPL';
+      if (!/^[A-Z0-9][A-Z0-9.-]*$/.test(symbol)) errors[i] = account.market === 'BIST' ? 'enter a ticker like THYAO, or a fund’s code like YLB' : 'enter the stock’s ticker, like AAPL';
       else if (!(shares > 0)) errors[i] = 'enter the number of shares';
       else if (!(price > 0)) errors[i] = 'enter the average cost per share';
       else rows.push({ symbol, shares, price });
@@ -392,6 +401,7 @@ window.PT_API = (() => {
   }
 
   async function watchStock({ symbol, market }) {
+    await allFunds();
     const full = symbolFor(symbol, { market }), name = shortSym(full);
     if (!/^[A-Z0-9][A-Z0-9.-]*$/.test(full)) throw new Error('Enter a ticker or a fund’s code.');
     if (snap.watchlist.items.some(w => w.symbol === full)) throw new Error(`${name} is already on your watchlist`);

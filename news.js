@@ -1,13 +1,15 @@
 'use strict';
-/* The News page (companies, financials, economy, markets), and the figures and news on a stock's own page.
+/* The News page (companies, financials, economy, markets), and the figures, comments and news on a stock's own page.
+   News is shown day by day: each day is one line that says what mattered, and opens to everything from that day.
    Loaded before app.js, whose helpers it uses once the page runs. Everything here is public, so hiding amounts changes nothing. */
 
 const NEWS_TABS = [['companies', 'Companies'], ['financials', 'Financials'], ['economy', 'Economy'], ['markets', 'Markets']];
 const NEWS_NEEDS = { companies: ['news'], financials: ['financials'], economy: ['economy'], markets: ['markets', 'economy'] };
 const topics = () => [['big', 'Big news'], ['rates', PHONE ? 'Rates' : 'Interest rates'], ['rules', 'Rules'], ['economy', 'Economy']];
-const PAGE = 12;                       // headlines shown before "Show more"
+const PAGE = 6;                        // financial headlines on a stock's page before "Show more"
 const newsData = {}, newsError = {};   // the last answer, and what went wrong, for each of the four
-let newsOf = '', newsShown = PAGE;     // the company chosen on Companies, and how many headlines are open
+const openDays = new Set();            // the days that are open, until the app is closed
+let newsOf = '';                       // the company chosen on Companies
 
 /* ============================================================ small helpers */
 const big = (v, ccy) => {      // $479B, ₺3.48T: company figures, short
@@ -27,14 +29,94 @@ const shortMonth = d => (PHONE ? monthYear(d).replace(/ \d\d(\d\d)$/, ' ’$1') 
 const AREAS = { US: ['US', 'us', 'United States'], TR: ['TR', 'tr', 'Türkiye'], EU: ['EU', 'other', 'Europe'], W: ['World', 'other', 'World'] };
 
 // One headline: opens the publisher's page. `mark` is the logo or the country in front of it
-function story(i, mark, who = '') {
+function story(i, mark, { who = '', when = ago(i.at), top = false } = {}) {
   if (!/^https?:\/\//.test(i.u)) return '';
   return `<a class="story" href="${esc(i.u)}" target="_blank" rel="noopener noreferrer">${mark}
     <span class="story-text"><span class="story-title">${esc(i.t)}</span>
-    <small>${i.o ? '<span class="tag">Official</span>' : ''}${[who, i.s, ago(i.at), i.n > 1 ? `${i.n} sources` : ''].filter(Boolean).map(esc).join(' · ')}</small></span></a>`;
+    <small>${top ? '<span class="tag">Important</span>' : ''}${i.o ? '<span class="tag">Official</span>' : ''}${[who, i.s, when, i.n > 1 ? `${i.n} sources` : ''].filter(Boolean).map(esc).join(' · ')}</small></span></a>`;
 }
 const areaMark = i => { const [t, kind, name] = AREAS[i.a] || AREAS.W; return `<span class="tick area ${kind}" title="${name}">${t}</span>`; };
-const moreButton = n => (n > newsShown ? '<div class="more"><button type="button" class="btn" data-more>Show more</button></div>' : '');
+
+/* ---------- day by day */
+const WEEK_DAYS = 7, IMPORTANT = 3;
+const midnight = d => new Date(d.getFullYear(), d.getMonth(), d.getDate());
+const isoDay = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+const clock = at => new Date(at * 1000).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }).replace(' ', '\u00a0');
+const matters = i => i.w || 0;
+
+/* `list` is [{ i: headline, mark, who, of: the companies it is about }]; `say(items, day)` makes the day's sentence from it.
+   The past seven days come one by one, what is older in one line. */
+function dayList(list, key, say) {
+  const now = midnight(new Date()), days = new Map();
+  [...list].sort((a, b) => b.i.at - a.i.at).forEach(s => {
+    const d = midnight(new Date(s.i.at * 1000)), back = Math.max(0, Math.round((now - d) / 864e5)), k = back < WEEK_DAYS ? back : 'old';
+    if (!days.has(k)) days.set(k, { back: k, date: back ? d : now, items: [] });
+    days.get(k).items.push(s);
+  });
+  return `<div class="days">${[...days.values()].map(day => {
+    const old = day.back === 'old', id = `${key}|${old ? 'old' : isoDay(day.date)}`, open = openDays.has(id), n = day.items.length;
+    const name = old ? 'Earlier' : day.back === 0 ? 'Today' : day.back === 1 ? 'Yesterday' : day.date.toLocaleDateString('en-US', { weekday: 'long' });
+    const date = old ? '' : day.date.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+    const best = [...day.items].sort((a, b) => matters(b.i) - matters(a.i) || b.i.at - a.i.at);
+    const top = best.slice(0, 3).filter(s => matters(s.i) >= IMPORTANT), main = best[0];
+    const when = i => (old || day.back === 0 ? ago(i.at) : clock(i.at));
+    const show = s => story(s.i, s.mark, { who: s.who, when: when(s.i), top: top.includes(s) });
+    const title = `<span class="day-name">${name}</span><span class="day-date">${[date, n === 1 ? '' : `${n} headlines`].filter(Boolean).join(' · ')}</span>`;
+    // One headline is its own summary
+    if (n === 1) return `<section class="day single"><div class="day-head"><span class="day-title">${title}</span></div><div class="stories">${show(main)}</div></section>`;
+    const said = say(best, day);
+    return `<section class="day${open ? ' open' : ''}">
+      <button type="button" class="day-head" data-day="${esc(id)}" aria-expanded="${open}">
+        <span class="day-title">${title}<svg class="i day-arrow" aria-hidden="true"><use href="#i-down"/></svg></span>
+        ${said ? `<span class="day-say">${esc(said)}</span>` : ''}
+        <span class="day-main"><b>${top.length ? 'Most important' : 'Main headline'}:</b> ${esc(main.i.t)}</span>
+      </button>
+      ${open ? `<div class="stories">${[...top, ...day.items.filter(s => !top.includes(s))].map(show).join('')}</div>` : ''}
+    </section>`;
+  }).join('')}</div>`;
+}
+// The first few of the subjects, in one sentence: "Deals at NVIDIA and ASELSAN, results at JPMorgan."
+const sentence = parts => (parts.length ? `${parts[0].charAt(0).toUpperCase()}${andList(parts).slice(1)}.` : '');
+
+const ABOUT = {      // what a headline is about (news.py): for several companies, and for one
+  results: [who => `results at ${who}`, 'its results'], value: [(who, many) => `how expensive ${who} ${many ? 'are' : 'is'}`, 'how expensive it is'],
+  rating: [who => `the credit rating of ${who}`, 'its credit rating'], dividend: [who => `dividends or buybacks at ${who}`, 'dividends or buybacks'],
+  deals: [who => `deals at ${who}`, 'a deal or an order'], legal: [who => `courts or regulators at ${who}`, 'courts or regulators'],
+  people: [who => `job changes at ${who}`, 'job changes'], shares: [who => `new shares or bonds at ${who}`, 'new shares or bonds'],
+  analysts: [who => `analysts’ views on ${who}`, 'analysts’ views'], price: [who => `the share price of ${who}`, 'its share price'],
+};
+// "The Coca-Cola Company" -> "Coca-Cola", for in a sentence
+const brief = name => shortName(name).replace(/^The\s+(.+)\s+Company$/i, '$1').replace(/\.com$/i, '');
+function companySays(items, one) {
+  const kinds = new Map(), worth = items.filter(s => matters(s.i) >= 1);        // in order of importance, because the items are
+  (worth.length ? worth : items).forEach(s => { if (ABOUT[s.i.e]) kinds.set(s.i.e, [...new Set([...(kinds.get(s.i.e) || []), ...s.of.map(c => brief(c.name))])]); });
+  const some = names => (names.length > 3 ? `${names.slice(0, 2).join(', ')} and ${names.length - 2} more` : andList(names));
+  const parts = [...kinds].slice(0, 3).map(([k, names]) => (one ? ABOUT[k][1] : ABOUT[k][0](some(names), names.length > 1)));
+  if (parts.length) return one ? `About ${andList(parts)}.` : `${parts[0].charAt(0).toUpperCase()}${parts.join('; ').slice(1)}.`;       // names have commas of their own
+  return one ? '' : `General stories about ${some([...new Set(items.flatMap(s => s.of.map(c => brief(c.name))))])}.`;
+}
+
+const THEMES = { rates: 'interest rates', rules: 'new rules', inflation: 'inflation', jobs: 'jobs', trade: 'trade', energy: 'oil and energy', housing: 'housing',
+  budget: 'taxes and debt', growth: 'economic growth', money: 'currencies', shoppers: 'what people spend' };
+function economySays(items, day, rates) {
+  const iso = isoDay(day.date), say = p => (p[0] === p[1] ? `${p[1]}` : `${p[0]}–${p[1]}`) + '%';
+  const moved = day.back === 'old' ? [] : (rates || []).filter(r => r.before && r.since === iso)
+    .map(r => `The interest rate of the ${r.bank === 'TCMB' ? 'Turkish central bank' : r.bank} went ${r.high > r.before[1] ? 'up' : 'down'} from ${say(r.before)} to ${say([r.low, r.high])}.`);
+  const themes = new Map();
+  items.forEach(({ i }) => { if (THEMES[i.e]) themes.set(i.e, new Set([...(themes.get(i.e) || []), i.a])); });
+  const where = a => andList(['US', 'TR', 'EU'].filter(x => a.has(x)).map(x => ({ US: 'the US', TR: 'Türkiye', EU: 'Europe' }[x])));
+  const places = new Map();              // "Interest rates and new rules in the US; inflation in Türkiye"
+  [...themes].slice(0, 3).forEach(([k, a]) => places.set(where(a), [...(places.get(where(a)) || []), THEMES[k]]));
+  const parts = [...places].map(([place, what]) => andList(what) + (place ? ` in ${place}` : ''));
+  return [...moved, parts.length ? sentence([parts.join('; ')]) : ''].filter(Boolean).join(' ');
+}
+function marketSays(day) {
+  const m = ((newsData.markets || {}).days || {})[isoDay(day.date)];
+  if (!m || day.back === 'old') return '';
+  const parts = [['XU100.IS', 'the BIST 100'], ['^GSPC', 'the S&P 500'], ['GC=F', 'gold']].filter(([k]) => m[k] != null && (m[k] || k !== 'GC=F'))        // exactly 0: it wasn't traded
+    .map(([k, name]) => (Math.abs(m[k]) < 5e-4 ? `${name} hardly moved` : `${name} ${m[k] > 0 ? 'rose' : 'fell'} ${pct(Math.abs(m[k]), { sign: false, dp: 1 })}`));
+  return m['XU100.IS'] == null && m['^GSPC'] == null ? '' : sentence(parts);
+}
 const waiting = text => `<div class="card"><div class="empty">${esc(text)}</div></div>`;
 
 /* ============================================================ the page */
@@ -49,7 +131,7 @@ async function loadNews(refresh) {
 
 function renderNews() {
   seg($('#newsSeg'), NEWS_TABS, state.newsTab, v => {
-    state.newsTab = v; prefs.set('newsTab', v); newsShown = PAGE;
+    state.newsTab = v; prefs.set('newsTab', v);
     renderNews(); renderHead(); loadNews();
   });
   $('#newsFind').hidden = PHONE || !['companies', 'financials'].includes(state.newsTab);
@@ -81,22 +163,18 @@ function companiesPart() {
   const one = list.find(c => c.symbol === newsOf);
   const pick = (c, inside, name) => `<button type="button" class="pick ${c === newsOf ? 'active' : ''}" data-pick="${esc(c)}" aria-pressed="${c === newsOf}" title="${esc(name)}" aria-label="${esc(name)}">${inside}</button>`;
   const strip = `<div class="picks" role="group" aria-label="Company">${pick('', '<span class="mark all">All</span>', 'All companies')}${list.map(c => pick(c.symbol, logo(c), shortName(c.name))).join('')}</div>`;
-  let stories;
-  if (one) stories = (d.news[newsOf] || []).map(i => ({ i, of: [one] }));
-  else {
-    const seen = new Map();             // the same article can be about several companies
-    list.forEach(c => (d.news[c.symbol] || []).slice(0, 5).forEach(i => {
-      if (seen.has(i.u)) seen.get(i.u).of.push(c); else seen.set(i.u, { i, of: [c] });
-    }));
-    stories = [...seen.values()].sort((a, b) => b.i.at - a.i.at);
-  }
   const names = of => (of.length > 2 ? `${shortName(of[0].name)} and ${of.length - 1} more` : of.map(c => shortName(c.name)).join(', '));
+  const seen = new Map();             // the same article can be about several companies
+  (one ? [one] : list).forEach(c => (d.news[c.symbol] || []).forEach(i => {
+    const s = seen.get(i.u);
+    if (s) { s.of.push(c); if (matters(i) > matters(s.i)) s.i = i; } else seen.set(i.u, { i, of: [c] });
+  }));
+  const stories = [...seen.values()].map(s => ({ ...s, mark: logo(s.of[0]), who: one ? '' : names(s.of) }));
   return `<div class="card">
     ${strip}
-    <div class="card-head"><h2>${one ? esc(shortName(one.name)) : 'Latest about your companies'}</h2>
+    <div class="card-head"><h2>${one ? esc(shortName(one.name)) : 'Your companies, day by day'}</h2>
       ${one ? `<button type="button" class="btn" data-open="${esc(one.symbol)}">Chart and figures</button>` : ''}</div>
-    ${stories.length ? `<div class="stories">${stories.slice(0, newsShown).map(s => story(s.i, logo(s.of[0]), one ? '' : names(s.of))).join('')}</div>${moreButton(stories.length)}`
-      : `<div class="empty">No news${one ? ' about it' : ''} in the past few weeks.</div>`}
+    ${stories.length ? dayList(stories, `companies ${newsOf}`, items => companySays(items, one)) : `<div class="empty">No news${one ? ' about it' : ''} in the past few weeks.</div>`}
     ${follow}
   </div>${d.failed ? '<p class="page-note">Some news couldn’t be renewed just now, so parts of this list may be older.</p>' : ''}`;
 }
@@ -111,7 +189,17 @@ function change(g, ccy) {
   const p = g.now / g.then - 1;
   return `<span class="${tone(p)}">${p >= 9.995 ? `${num(p + 1, 0)} times as much` : pct(p, { dp: 1 })}${when}</span>`;
 }
+const usual = f => { const r = (f.remarks || []).find(x => x.k === 'price'); return r && r.v !== '—' ? r.chip : ''; };
 const PE_MEANS = 'How many years of today’s profit the share price adds up to. A low number means cheap for what it earns, a high one that people expect profits to grow.';
+
+// Most Turkish companies report with inflation taken out, banks don't: that decides what their growth means
+function inflationNote(list) {
+  const lira = list.filter(([, f]) => f.currency === 'TRY'), names = x => esc(andList(x.map(([c]) => shortName(c.name))));
+  const inside = lira.filter(([, f]) => f.real === false), unsure = lira.filter(([, f]) => f.real == null), out = lira.filter(([, f]) => f.real === true);
+  return (inside.length ? `<p>The growth of ${names(inside)} includes Turkish inflation, about 30% a year lately, so it looks bigger than it is.${out.length ? ' For the other companies that report in lira it has already been taken out.' : ''}</p>` : '')
+    + (!inside.length && out.length ? '<p>Turkish inflation has already been taken out of the growth of the companies that report in lira.</p>' : '')
+    + (unsure.length ? `<p>For ${names(unsure)} it isn’t clear whether the growth includes inflation.</p>` : '');
+}
 
 function financialsPart() {
   const wait = missing('financials', 'Getting your companies’ figures…');
@@ -119,7 +207,8 @@ function financialsPart() {
   const d = newsData.financials, all = inOrder(d.companies);
   if (!all.length) return nobody();
   const rows = all.filter(c => d.figures[c.symbol]), without = all.filter(c => !d.figures[c.symbol]);
-  const bank = rows.some(c => d.figures[c.symbol].bank), tr = rows.some(c => isTR(c.symbol));
+  const bank = rows.some(c => d.figures[c.symbol].bank);
+  const span = !PHONE ? 6 : matchMedia('(max-width: 350px)').matches ? 3 : 4;       // as many columns as the phone's styles leave
   return `<div class="card">
     <div class="card-head"><div><h2>How your companies are doing</h2><div class="sub">Their latest quarter, compared with the same quarter a year before. Click one for its history.</div></div></div>
     ${rows.length ? `<div class="table-wrap"><table class="data" id="figTable">
@@ -133,12 +222,14 @@ function financialsPart() {
           <td><div class="cm">${big(sales, f.currency)}</div><div class="cs">${change(f.sales_growth, f.currency)}</div></td>
           <td><div class="cm${q.profit < 0 ? ' down' : ''}">${big(q.profit, f.currency)}</div><div class="cs">${change(f.profit_growth, f.currency)}</div></td>
           <td>${margin == null ? '<span class="faint">—</span>' : pct(margin, { sign: false, dp: 1 })}</td>
-          <td>${f.pe ? f.pe.toFixed(1) : `<span class="faint">${f.profit < 0 ? 'Loss' : '—'}</span>`}</td></tr>`;
+          <td><div class="cm">${f.pe ? f.pe.toFixed(1) : `<span class="faint">${f.profit < 0 ? 'Loss' : '—'}</span>`}</div><div class="cs">${esc(usual(f))}</div></td></tr>
+          ${f.short ? `<tr class="click said" data-open="${esc(c.symbol)}"><td class="l" colspan="${span}">${esc(PHONE ? f.short : f.short.replace(/ ?Compared with its profit.*$/, ''))}</td></tr>` : ''}`;      // on the Mac how its price compares is in the last column
       }).join('')}</tbody></table></div>` : '<div class="empty">None of them has published figures.</div>'}
     <div class="notes-foot">
       ${PHONE ? '<p>These are for the latest quarter, compared with the same quarter a year before. Tap a company for its history.</p>' : ''}
       <p><b>Price ÷ profit</b> ${esc(PE_MEANS.charAt(0).toLowerCase() + PE_MEANS.slice(1).replace('How', 'how'))}</p>
-      ${tr ? '<p>Prices rise fast in Türkiye, so part of the growth of Turkish companies is inflation. Some, like Turkish Airlines, report in dollars.</p>' : ''}
+      <p>“Usual” compares it with the company’s own past four years.</p>
+      ${inflationNote(rows.filter(c => isTR(c.symbol)).map(c => [c, d.figures[c.symbol]]))}
       ${bank ? '<p>For banks, sales are what they earn from interest after paying their own.</p>' : ''}
       ${without.length ? `<p>No figures for ${esc(andList(without.map(c => shortName(c.name))))}${without.length === 1 ? '' : ' (index funds don’t have any)'}.</p>` : ''}
     </div>
@@ -165,7 +256,7 @@ function economyPart() {
     </section>` : ''}
     <div class="card">
       <div class="card-head"><div class="seg" id="topicSeg" role="group" aria-label="Topic">${topics().map(([v, l]) => `<button type="button" data-topic="${v}" class="${v === topic ? 'active' : ''}" aria-pressed="${v === topic}">${l}</button>`).join('')}</div></div>
-      ${items.length ? `<div class="stories">${items.slice(0, newsShown).map(i => story(i, areaMark(i))).join('')}</div>${moreButton(items.length)}` : '<div class="empty">Nothing new here.</div>'}
+      ${items.length ? dayList(items.map(i => ({ i, mark: areaMark(i) })), `economy ${topic}`, (list, day) => economySays(topic === 'big' || topic === 'economy' ? list : [], day, topic === 'big' || topic === 'rates' ? d.rates : [])) : '<div class="empty">Nothing new here.</div>'}
     </div>${d.failed.length ? `<p class="page-note">${d.failed.length > 4 ? 'Several sources aren’t answering just now' : `Not answering just now: ${esc(andList(d.failed))}`}. What was read before is still shown.</p>` : ''}`;
 }
 
@@ -193,21 +284,27 @@ function marketsPart() {
       </table></div>
       <div class="rows-foot">“Today” is the last trading day when a market is closed.</div>
     </div>
-    <div class="card"><div class="card-head"><h2>Market news</h2></div>
-      ${news.length ? `<div class="stories">${news.slice(0, newsShown).map(i => story(i, areaMark(i))).join('')}</div>${moreButton(news.length)}`
-        : `<div class="empty">${newsData.economy || newsError.economy ? 'Nothing new here.' : 'Getting the news…'}</div>`}
+    <div class="card"><div class="card-head"><h2>Market news, day by day</h2></div>
+      ${news.length ? dayList(news.map(i => ({ i, mark: areaMark(i) })), 'markets', (_, day) => marketSays(day)) : `<div class="empty">${newsData.economy || newsError.economy ? 'Nothing new here.' : 'Getting the news…'}</div>`}
     </div>`;
 }
 
 document.addEventListener('click', e => {
   if (!e.target.closest) return;
   const pick = e.target.closest('[data-pick]'), topic = e.target.closest('[data-topic]'), open = e.target.closest('[data-open]');
-  if (pick) { newsOf = pick.dataset.pick; newsShown = PAGE; redraw(`[data-pick="${CSS.escape(newsOf)}"]`); }
-  else if (topic) { state.topic = topic.dataset.topic; prefs.set('topic', state.topic); newsShown = PAGE; redraw(`[data-topic="${state.topic}"]`); }
-  else if (e.target.closest('[data-more]')) {
-    const from = newsShown;
-    newsShown += PAGE; renderNews();
-    const next = $$('#newsBody .story')[from];
+  const day = e.target.closest('[data-day]');
+  if (pick) { newsOf = pick.dataset.pick; redraw(`[data-pick="${CSS.escape(newsOf)}"]`); }
+  else if (topic) { state.topic = topic.dataset.topic; prefs.set('topic', state.topic); redraw(`[data-topic="${state.topic}"]`); }
+  else if (day) {
+    const id = day.dataset.day;
+    if (!openDays.delete(id)) openDays.add(id);
+    if (day.closest('#companyPart')) drawCompanyNews(); else renderNews();
+    const again = $$('[data-day]').find(x => x.dataset.day === id);           // it was drawn anew: keep the keyboard's place
+    if (again) again.focus({ preventScroll: true });
+    loadLogos();
+  } else if (e.target.closest('[data-more]')) {
+    companyMore = true; drawCompanyNews();
+    const next = $$('#companyNews .financial .story')[PAGE];
     if (next && e.detail === 0) next.focus();           // by keyboard: go on from the first new one
   } else if (open) openHolding(open.dataset.open);
 });
@@ -222,50 +319,121 @@ function redraw(focus) {
 
 /* ============================================================ on a stock's own page */
 const companyData = {};
+const MONEY = ['results', 'value', 'rating', 'dividend', 'deals', 'shares', 'analysts', 'price'];
+let companyOf = null, companyMore = false, figChart = null;       // the stock whose page is open; all its financial headlines shown; its chart
+document.addEventListener('close', () => { if (figChart) { figChart.destroy(); figChart = null; } }, true);
+
 async function loadCompany(d) {
   const s = d.symbol;
   if (isFund(s)) return;
+  if (!companyOf || companyOf.symbol !== s) companyMore = false;
+  companyOf = d;
   if (!companyData[s]) $('#companyPart').innerHTML = '<div class="faint">Getting its figures and news…</div>';
   else drawCompany(d);
+  const here = () => detailSymbol === s && $('#companyPart');
+  // Its P/E is shown next to those of the user's other companies
+  if (!newsData.financials) api('/api/financials').then(r => { newsData.financials = r; if (here() && companyData[s]) drawCompany(d); }, () => {});
   try { companyData[s] = await api(`/api/company?symbol=${encodeURIComponent(s)}`); }
   catch { companyData[s] = companyData[s] || {}; }
-  if (detailSymbol === s && $('#companyPart')) drawCompany(d);
+  if (here()) drawCompany(d);
 }
 
-function figuresSentence(f, d) {
-  const end = f.quarters.length ? f.quarters[f.quarters.length - 1].end : f.years[f.years.length - 1].end, c = f.currency;
-  if (f.sales == null || f.profit == null) return '';
-  const what = f.bank ? 'it earned' : 'it sold for', more = f.bank ? ' from interest' : '';
-  const left = f.margin > 0 ? `, ${pct(f.margin, { sign: false, dp: f.margin < 0.1 ? 1 : 0 })} of its sales` : '';
-  const g = f.sales_growth, p = g && !g.year && g.then > 0 ? g.now / g.then - 1 : null;
-  return `In the 12 months to ${monthYear(end)} ${what} <b>${big(f.sales, c)}</b>${more} and ${f.profit < 0 ? `lost <b class="down">${big(-f.profit, c)}</b>` : `made a profit of <b>${big(f.profit, c)}</b>${left}`}.`
-    + (p != null && Math.abs(p) < 10 ? ` ${f.bank ? 'That income' : 'Sales'} in the latest quarter ${f.bank ? 'was' : 'were'} ${Math.abs(p) < 0.005 ? 'about the same as' : `<b class="${tone(p)}">${pct(Math.abs(p), { sign: false, dp: 0 })} ${p > 0 ? 'higher' : 'lower'}</b> than`} a year before${isTR(d.symbol) && c === 'TRY' ? ', inflation included' : ''}.` : '')
-    + (f.pe ? ` The share price adds up to <b>${f.pe.toFixed(1)} years</b> of that profit.` : '');
+const MARKS = { good: ['i-check', 'Good'], watch: ['i-alert', 'Worth watching'] };
+function remark(r) {
+  const [sign, means] = MARKS[r.mark] || ['i-dot', ''];
+  return `<details class="remark ${r.mark}" ${r.k === 'price' ? 'open' : ''}><summary><svg class="i" ${means ? `role="img" aria-label="${means}"` : 'aria-hidden="true"'}><use href="#${sign}"/></svg>
+    <span class="remark-head"><span class="remark-name">${esc(r.title)}</span><b>${esc(r.v)}</b>${r.chip ? `<span class="tag">${esc(r.chip)}</span>` : ''}</span><svg class="i day-arrow" aria-hidden="true"><use href="#i-down"/></svg></summary>
+    <p>${esc(r.text)}</p></details>`;
+}
+// Bars for a few numbers: [name, value, is it this one?, logo]
+function bars(rows) {
+  const v = rows.map(r => r[1]).sort((a, b) => a - b), top = Math.min(v[v.length - 1], 3 * v[Math.floor((v.length - 1) / 2)]);        // one huge number shouldn't flatten the others
+  return `<div class="bars">${rows.map(([name, n, on, mark]) => `<div class="bar${on ? ' on' : ''}">${mark || ''}<span class="bar-name">${esc(name)}</span>
+    <span class="bar-line"><i${n > top ? ' class="cut"' : ''} style="width:${Math.max(2, Math.min(100, n / top * 100)).toFixed(1)}%"></i></span><b>${n.toFixed(1)}</b></div>`).join('')}</div>`;
+}
+function priceCompared(f, d) {
+  if (!f.pe) return '';
+  const past = (f.pe_past || []).slice(-4), name = day => (day.slice(5, 7) === '12' ? `End of ${day.slice(0, 4)}` : monthYear(day));
+  const all = newsData.financials && newsData.financials.figures ? newsData.financials : { companies: [], figures: {} };
+  const others = all.companies.filter(c => c.symbol !== d.symbol && isTR(c.symbol) === isTR(d.symbol) && (all.figures[c.symbol] || {}).pe).map(c => [brief(c.name), all.figures[c.symbol].pe, false, logo(c)]);
+  const next = [...others, [brief(d.name), f.pe, true, logo(d)]].sort((a, b) => a[1] - b[1]);
+  const parts = [past.length ? `<div><h4>Price ÷ profit over the years</h4>${bars([...past.map(([day, v]) => [name(day), v]), ['Now', f.pe, true]])}</div>` : '',
+    others.length ? `<div><h4>Next to your other ${isTR(d.symbol) ? 'Turkish' : 'US'} companies</h4>${bars(next)}</div>` : ''].filter(Boolean);
+  return parts.length ? `<div class="compared">${parts.join('')}</div>` : '';
 }
 
 function drawCompany(d) {
   const { figures: f, news, later } = companyData[d.symbol] || {}, el = $('#companyPart');
-  const out = [];
+  if (figChart) { figChart.destroy(); figChart = null; }
   if (later) { el.innerHTML = ''; return; }
+  const out = [], opened = new Map($$('#companyPart .remark').map(x => [$('.remark-name', x).textContent, x.open]));
   if (f) {
     const by = prefs.get('figBy', 'years'), rows = f[by].length ? by : f.years.length ? 'years' : 'quarters', cols = [...f[rows]].reverse();
     const all = f.bank ? [['interest', 'Net interest income'], ['profit', 'Net profit'], ['assets', 'Total assets'], ['equity', 'Own capital']]
-      : [['sales', 'Sales'], ['operating', 'Operating profit'], ['profit', 'Net profit'], ['margin', 'Profit margin'], ['free_cash', 'Free cash flow'], ['cash', 'Cash'], ['debt', 'Debt']];
+      : [['sales', 'Sales'], ['operating', 'Operating profit'], ['profit', 'Net profit'], ['margin', 'Profit margin'], ['free_cash', 'Free cash flow'], ['cash', 'Cash'], ['debt', 'Debt'], ['equity', 'Own capital']];
     const value = (c, k) => {
       if (k === 'margin') return c.sales > 0 && c.profit != null ? `<span class="${c.profit < 0 ? 'down' : ''}">${pct(c.profit / c.sales, { sign: false, dp: 1 })}</span>` : '—';
       return c[k] == null ? '<span class="faint">—</span>' : `<span class="${c[k] < 0 ? 'down' : ''}">${big(c[k], f.currency)}</span>`;
     };
     const head = c => (rows === 'years' && c.end.slice(5, 7) === '12' ? c.end.slice(0, 4) : shortMonth(c.end));
+    const stat = (label, v) => `<div><div class="label">${label}</div><div class="v">${v}</div></div>`, what = f.bank ? 'Interest income' : 'Sales';
+    if (f.remarks && f.remarks.length) out.push(`<div class="part-head"><h3>What its numbers say</h3></div>
+      ${f.short ? `<p class="short">${esc(f.short)}</p>` : ''}
+      ${f.remarks.filter(r => r.k === 'price').map(remark).join('')}${priceCompared(f, d)}
+      ${f.remarks.filter(r => r.k !== 'price').map(remark).join('')}
+      <p class="page-note">The app writes this from the company’s own figures, with fixed rules. It explains the numbers; it isn’t advice to buy or sell.</p>`);
     out.push(`<div class="part-head"><h3>Financials</h3><div class="seg small" id="figSeg" role="group" aria-label="Figures by"></div></div>
-      <p class="figures-say">${figuresSentence(f, d)}</p>
+      <div class="stats-grid figs-now">${stat('The whole company costs', big(f.value, f.currency))}${stat(`${what}, 12 months`, big(f.sales, f.currency))}
+        ${stat('Profit, 12 months', `<span class="${f.profit < 0 ? 'down' : ''}">${big(f.profit, f.currency)}</span>`)}${stat('Price ÷ own capital', f.pb ? f.pb.toFixed(f.pb < 10 ? 2 : 1) : '—')}</div>
+      <div class="legend fig-legend"><span><i class="box pale"></i>${what}</span><span><i class="box"></i>Net profit</span></div>
+      <div class="chart-box fig-box"><canvas id="figChart" role="img" aria-label="${what} and net profit; the numbers are in the table below"></canvas></div>
       <div class="table-wrap"><table class="data fin"><thead><tr><th class="l">${rows === 'years' ? 'Year' : 'Quarter to'}</th>${cols.map(c => `<th>${head(c)}</th>`).join('')}</tr></thead>
-      <tbody>${all.filter(([k]) => k === 'margin' || cols.some(c => c[k] != null)).map(([k, name]) => `<tr><th class="l" scope="row">${name}</th>${cols.map(c => `<td>${value(c, k)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`);
+      <tbody>${all.filter(([k]) => k === 'margin' || cols.some(c => c[k] != null)).map(([k, name]) => `<tr><th class="l" scope="row">${name}</th>${cols.map(c => `<td>${value(c, k)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>
+      ${isTR(d.symbol) && f.currency === 'TRY' ? `<p class="page-note">${!f.real ? 'Turkish inflation is in these figures, so part of the growth is rising prices.'
+        : rows === 'years' ? 'The last two years can be compared. Older ones are in the lira of their time, so part of the growth between them is inflation.'
+          : 'Compare the latest quarter with the same one a year before: inflation has been taken out between those two.'}</p>` : ''}`);
   }
-  if (news && news.length) out.push(`<div class="part-head"><h3>News</h3></div><div class="stories">${news.slice(0, 6).map(i => story(i, '')).join('')}</div>`);
-  else if (!f) out.push(`<div class="faint">${news ? 'No figures or recent news about it.' : 'Its figures and news couldn’t be read right now.'}</div>`);
+  out.push('<div id="companyNews"></div>');
+  if (!f && !(news && news.length)) out.push(`<div class="faint">${news ? 'No figures or recent news about it.' : 'Its figures and news couldn’t be read right now.'}</div>`);
   el.innerHTML = out.join('');
-  if (f && $('#figSeg')) {
-    const ways = [['years', 'Yearly'], ['quarters', 'Quarterly']].filter(([k]) => f[k].length);
-    seg($('#figSeg'), ways, ways.some(w => w[0] === prefs.get('figBy', 'years')) ? prefs.get('figBy', 'years') : ways[0][0], v => { prefs.set('figBy', v); drawCompany(d); });
+  $$('.remark', el).forEach(x => { const was = opened.get($('.remark-name', x).textContent); if (was != null) x.open = was; });
+  if (f) {
+    const ways = [['years', 'Yearly'], ['quarters', 'Quarterly']].filter(([k]) => f[k].length), by = ways.some(w => w[0] === prefs.get('figBy', 'years')) ? prefs.get('figBy', 'years') : ways[0][0];
+    seg($('#figSeg'), ways, by, v => { prefs.set('figBy', v); drawCompany(d); });
+    drawFigures(f, f[by], by);
   }
+  drawCompanyNews();
+  loadLogos();
+}
+
+// First what is about money, newest first; then everything, day by day
+function drawCompanyNews() {
+  const el = $('#companyNews'), d = companyOf, news = (companyData[d.symbol] || {}).news || [];
+  if (!el || !news.length) return;
+  const money = news.filter(i => MONEY.includes(i.e)), shown = companyMore ? money : money.slice(0, PAGE);
+  el.innerHTML = `${money.length ? `<div class="part-head"><h3>Financial news</h3></div>
+      <div class="stories financial">${shown.map(i => story(i, '', { top: matters(i) >= IMPORTANT + 1 })).join('')}</div>
+      ${money.length > shown.length ? `<div class="more"><button type="button" class="btn" data-more>Show ${money.length - shown.length} more</button></div>` : ''}` : ''}
+    <div class="part-head"><h3>All its news, day by day</h3></div>
+    ${dayList(news.map(i => ({ i, mark: '', of: [d] })), `page ${d.symbol}`, items => companySays(items, d))}`;
+}
+
+function drawFigures(f, rows, by) {
+  if (!window.Chart || !$('#figChart')) return;
+  chartBase();
+  const main = f.bank ? 'interest' : 'sales', s1 = cssVar('--s1'), look = { borderRadius: 4, borderSkipped: 'start', maxBarThickness: 34, categoryPercentage: 0.66, barPercentage: 0.94 };
+  figChart = new Chart($('#figChart'), {
+    type: 'bar',
+    data: {
+      labels: rows.map(c => (by === 'years' && c.end.slice(5, 7) === '12' ? c.end.slice(0, 4) : monthYear(c.end))),
+      datasets: [{ label: f.bank ? 'Interest income' : 'Sales', data: rows.map(c => c[main] ?? null), backgroundColor: alpha(s1, 0.36), ...look },
+        { label: 'Net profit', data: rows.map(c => c.profit ?? null), backgroundColor: s1, ...look }],
+    },
+    options: {
+      animation: false, responsive: true, maintainAspectRatio: false, interaction: { mode: 'index', intersect: false },
+      scales: { x: { grid: { display: false }, border: { display: false }, ticks: { maxRotation: 0 } },
+        y: { position: 'right', grid: { color: c => cssVar(c.tick.value === 0 ? '--axis' : '--line') }, border: { display: false }, ticks: { maxTicksLimit: 4, padding: 8, callback: v => (v ? big(v, f.currency).replace(/\.0+(?=\D|$)/, '') : '0') } } },
+      plugins: { legend: { display: false }, tooltip: { ...tooltipStyle(), callbacks: { label: it => ` ${it.dataset.label}: ${big(it.raw, f.currency)}` } } },
+    },
+  });
 }

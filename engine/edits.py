@@ -7,7 +7,7 @@ import datetime as dt
 import re
 
 import portfolio
-from market import FUND, MarketData, is_fund
+from market import FUND, MarketData, fund_code, is_fund
 from portfolio import EPS, display_symbol
 
 TXN_COLS = ["account_id", "symbol", "type", "date", "shares", "price", "fees", "amount", "split_adjusted", "notes"]
@@ -55,10 +55,12 @@ def resolve_symbol(raw, account_market):
     s = (raw or "").strip().upper().replace(" ", "")
     if not s:
         raise BadRequest("symbol is required")
+    if account_market in ("BIST", "FUND") and fund_code(s):       # the bank's own code for it
+        s = fund_code(s) + FUND
     code = s[:-len(FUND)] if is_fund(s) else s
     if account_market == "FUND" or is_fund(s):
         if not re.match(r"^[A-Z0-9]{3}$", code):
-            raise BadRequest("a fund's code has 3 characters, like TI2")
+            raise BadRequest("a fund's code has 3 characters, like YLB")
         s = code + FUND
     elif account_market == "BIST" and "." not in s:
         s += FUND if re.match(r"^[A-Z0-9]{3}$", s) else ".IS"     # funds have 3 characters, stocks 4 or more

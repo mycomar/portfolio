@@ -28,6 +28,12 @@ FUND = ".FON"
 FUND_TTL = 3600           # funds have one price a day, so even the Refresh button doesn't ask more often than this
 FUND_LIST_TTL = 7 * 86400
 FUND_LIST_LOCK = threading.Lock()
+# Yapı Kredi's app and website call its funds by codes of their own (YFBL1 is YLB on TEFAS): TEFAS code, then the bank's. For its newer
+# funds that is simply YF and the TEFAS code: YFYSH is YSH. From yapikredi.com.tr/yatirimci-kosesi/fon-bilgileri, December 2026.
+_own = """YCP BANK1 YCK CHNGR YGM EMTIA YP4 FRKOY YUN ISTNY YZK KALMS YUB KRKOY YSL KSKPO YLY KYKPO YMD MASLK YNK NTKPO YKS SER01 YPK SER02 YPF SER03 YPL SERDZ YPT SERLF YVG SRYR1 YTY TARBY YUK USKDR YJY YNKOY
+YHK KTYHK YHB YFAE4 YTV TARIM YPC ESG04 YVD YFBL7 YLO ESG03 YLE ESG02 YZC FTBC1 YJK SPT04 YJH ESG01 YHZ TEKN1 YZG GUMUS YPV SPT03 YAC SPT02 YAN SPT01 YFV KIRAS YSU ULKEM YDK YFBL5 YDP YFPY3 YDI YFAH2 YBS YFBD4
+YKT YFBA1 YTD YFDF1 YHT YFBL2 YEF YFAE2 YBE YFBT4 YLB YFBL1 YAS YFAI1 YAK YFAK2 YHS YFAH1 YOT YFBT1 YAY YFAY1""".split()
+BANK_CODES = dict(zip(_own[1::2], _own[::2]))
 tefas_down = 0.0          # until when TEFAS is taken to be out of reach
 FUND_MONTHS = (1, 3, 6, 12, 36, 60)   # how far back TEFAS can be asked for prices
 
@@ -156,15 +162,22 @@ def fetch_fund_history(symbol, start_date):
 
 
 def fetch_funds():
-    """Every fund: investment funds, pension funds and exchange-traded ones, as [(code, name)]."""
+    """Every fund: investment funds, pension funds and exchange-traded ones, as [(code, name)]. Also those that only their own bank
+    sells, like Yapı Kredi's YLB: "islem" 1 would be the ones every bank sells, 0 the others, and nothing means both."""
     def of_type(kind):
-        body = {"dil": "TR", "fonTipi": kind, "islem": 1, "calismaTipi": 2, "getiriOrani": "1"}
+        body = {"dil": "TR", "fonTipi": kind, "islem": None, "calismaTipi": 2, "getiriOrani": "1"}
         body.update({"donemGetiri" + p: "1" for p in ("1a", "3a", "6a", "1y", "yb", "3y", "5y")})
         body.update(dict.fromkeys(("kurucuKodu", "sfonTurKod", "fonTurAciklama", "fonTurKod", "fonGrubu", "basTarih", "bitTarih")))
         return _tefas("fonGetiriBazliBilgiGetir", body)
     with ThreadPoolExecutor(max_workers=3) as ex:
         rows = [r for part in ex.map(of_type, ("YAT", "EMK", "BYF")) for r in part]
     return sorted({r["fonKodu"]: fund_title(r.get("fonUnvan")) for r in rows if r.get("fonKodu")}.items())
+
+
+def fund_code(text):
+    """The TEFAS code for one of a bank's own codes ("YFBL1" -> "YLB"), or None when it isn't one."""
+    s = (text or "").strip().upper()
+    return BANK_CODES.get(s) or (s[2:] if re.match(r"^YF[A-Z0-9]{3}$", s) else None)
 
 
 def fold(s):
@@ -354,26 +367,28 @@ class MarketData:
 
 
     # ---- finding funds by code or name ----------------------------------
-    def find_funds(self, query, limit=8):
-        """Funds matching a code or words of the name. The list is saved, and renewed once a week."""
+    def find_funds(self, query, limit=300):
+        """Funds matching a code (also a bank's own) or words of the name. The list is saved, and renewed once a week."""
         with FUND_LIST_LOCK:        # a search made during the first download waits for it instead of starting another
-            r = self.conn.execute("SELECT value FROM settings WHERE key='funds_at'").fetchone()
+            r = self.conn.execute("SELECT value FROM settings WHERE key='all_funds_at'").fetchone()
             if not r or time.time() - float(r[0]) > FUND_LIST_TTL:
                 try:
                     funds = fetch_funds()
                     if funds:
                         self.conn.executemany("INSERT OR REPLACE INTO funds(code, name) VALUES(?,?)", funds)
-                        self.conn.execute("INSERT OR REPLACE INTO settings(key, value) VALUES('funds_at', ?)", (str(time.time()),))
+                        self.conn.execute("INSERT OR REPLACE INTO settings(key, value) VALUES('all_funds_at', ?)", (str(time.time()),))
                         self.conn.commit()
                 except MarketError:
                     pass            # keep using the saved list
-        words = fold(query).split()
-        hits = []
+        words, own, hits = fold(query).split(), fold(fund_code(query) or ""), []
+        theirs = {code: bank for bank, code in BANK_CODES.items()}
         for code, name in self.conn.execute("SELECT code, name FROM funds"):
-            c, n = fold(code), fold(name)
-            if words and (c == words[0] or all(c.startswith(w) or w in n for w in words)):
-                hits.append((c != words[0], not c.startswith(words[0]), n, code, name))
-        return [{"symbol": code + FUND, "name": name, "exchange": "Fund", "type": "FUND"}
+            c, n, bank = fold(code), fold(name), fold(theirs.get(code) or "")
+            joined = n.replace(" ", "")            # "yapıkredi" is found too; two letters only as the start of a word: "iş" isn't "hisse"
+            named = lambda w: w in n or w in joined if len(w) > 2 else " " + w in " " + n
+            if words and (c in (words[0], own) or all(c.startswith(w) or bank.startswith(w) or named(w) for w in words)):
+                hits.append((c not in (words[0], own), not c.startswith(words[0]), not joined.startswith("".join(words)), " ozel fon" in n, n, code, name))       # funds made for one customer come last
+        return [{"symbol": code + FUND, "name": name, "exchange": theirs.get(code) or "Fund", "type": "FUND"}
                 for *_, code, name in sorted(hits)[:limit]]
 
 

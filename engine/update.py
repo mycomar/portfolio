@@ -211,6 +211,10 @@ def check_prices():
             print("Price check %s: ok" % s)
         except MarketError as e:
             print("::warning::Price check %s failed: %s" % (s, e))
+
+
+def check_news():
+    """The same for the news. Only after the user's own news is in: Google stops answering after some fifteen searches in a row."""
     for name, got in news.check():
         print("News check %s: %s" % (name, got))
 
@@ -220,6 +224,7 @@ def run(out, prev):
     if not text:
         print("::warning::The PORTFOLIO secret is empty. Copy the holdings in the Mac app and paste them there.")
         check_prices()
+        check_news()
         return
     try:
         data = phonecode.unpack(text)
@@ -279,6 +284,8 @@ def run(out, prev):
         except Exception:
             pass                            # tried again on the next run
     print("Updated.")
+    if os.environ.get("GITHUB_EVENT_NAME") == "push":
+        check_news()
 
 
 if __name__ == "__main__":

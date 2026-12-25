@@ -9,7 +9,8 @@ Interest rates    New York Fed, the Turkish central bank (TCMB) and the European
 
 A site only lists its latest headlines, so what was read before is kept and new ones are added to it: that is how the pages can
 show a whole day, and the week behind it. Each headline also gets what it is about (e) and how much it matters (w), from its words,
-who wrote it and how many papers told it. The pages build each day's summary from those two.
+who wrote it and how many papers told it. The pages build each day's summary from those two. When its words say so clearly, it is
+also marked as good or bad news for someone who owns shares (m: 1 or -1) with the reason (y), see mood.py.
 """
 import csv
 import datetime as dt
@@ -27,6 +28,7 @@ import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor
 
 import market
+import mood
 from market import MarketError, fold, is_fund
 
 UA = "portfolio-tracker (personal use)"
@@ -240,6 +242,12 @@ def rated(i):
     return dict(i, w=w, **({"e": about_} if about_ else {}))
 
 
+def coloured(i, is_it=None, name=""):
+    """The headline with m (1 good, -1 bad) and y (why, in a few words) when its words are clear about it."""
+    told = mood.tell(i["t"], is_it, name)
+    return dict(i, m=told[0], y=told[1]) if told else i
+
+
 def by_day(items, days, per_day=PER_DAY):
     """Of each of the past seven days the headlines that matter most, and a few of what came before. Latest first."""
     now, groups = time.time(), {}
@@ -290,6 +298,8 @@ def about(title, symbol, name):
         return False
     if own[0] == "garanti":              # an ordinary word too: "guarantee"
         return False
+    if own[0] == "target":               # not "price target"
+        text = re.sub(r" (price|stock|share|revenue|sales|growth|inflation|takeover|average|its|new|\d+) targets? ", "  ", text)
     if words[0] in ("turk", "turkiye") and len(words) > 1:      # "Türk Hava Yolları": "hava" alone is the weather
         return " %s %s " % (words[0], words[1]) in text
     if len(own[0]) < 4 and len(own) > 1:
@@ -402,7 +412,7 @@ def companies(conn, symbols, force=False):
             for i in list_:                 # it speaks of this company first, not in passing
                 i["w"] += 1 if about(" ".join(i["t"].split()[:4]), s, names.get(s)) else 0
                 i["w"] -= 2 if other_ticker(i["t"], s) else 0
-            out[s] = [i for i in list_ if not (s in JUDGES and JUDGING.search(i["t"])) and not (s.endswith(".IS") and NOT_NEWS.search(fold(i["t"])))]
+            out[s] = [coloured(i, lambda text, s=s: about(text, s, names.get(s)), names.get(s) or "") for i in list_ if not (s in JUDGES and JUDGING.search(i["t"])) and not (s.endswith(".IS") and NOT_NEWS.search(fold(i["t"])))]
     return out, bool(failed), at
 
 
@@ -523,7 +533,7 @@ BANKS = [("US", "United States", "Federal Reserve", fed_rate), ("TR", "Türkiye"
 
 def economy(conn, force=False):
     """Interest rates and headlines. Each headline: t(itle), u(rl), s(ource), at, k(ind), a(rea: US, TR, EU or W for the world),
-    w (how much it matters), and when they apply e (what about), o(fficial), n(umber of papers that told it), b(ig news)."""
+    w (how much it matters), and when they apply m and y (good or bad news, and why), e (what about), o(fficial), n(umber of papers that told it), b(ig news)."""
     jobs = {"feed:" + k: (FEED_TTL, f, together(45, 20)) for k, f in FEEDS.items()}
     jobs.update({"rate:" + area: (RATE_TTL, f) for area, _, _, f in BANKS})
     got, failed, at = kept(conn, "economy", jobs, force)
@@ -531,7 +541,7 @@ def economy(conn, force=False):
     every = [i for k, v in got.items() if k.startswith("feed:") for i in v]
     for topic in ("rates", "rules", "economy", "markets"):
         items += by_day([i for i in every if i["k"] == topic], 45 if topic in ("rates", "rules") else WEEK)
-    items = [rated(i) for i in items]
+    items = [coloured(rated(i)) for i in items]
     rates = [dict(got["rate:" + a], area=a, name=name, bank=bank) for a, name, bank, _ in BANKS if "rate:" + a in got]
     names = {"rate:" + a: bank for a, _, bank, _ in BANKS}
     return {"rates": rates, "items": sorted(items, key=lambda i: -i["at"]), "updated_at": at,

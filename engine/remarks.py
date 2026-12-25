@@ -3,6 +3,8 @@
 Fixed rules on the figures from financials.py, nothing else: the same figures always give the same words, and every number in a
 sentence can be found in the tables. They explain; they never say what to buy or sell.
 
+The verdict ("good", "mixed" or "bad") says how the business is doing. What the shares cost plays no part in it.
+
 Each remark: k (which), title, v (the number), chip (the short answer), mark ("good", "watch" or ""), text.
 """
 import re
@@ -256,7 +258,24 @@ SHORT = {
 }
 
 
-def in_short(f, remarks):
+def profit_trend(f, inflation=None):
+    """Its latest profit against the one a year before: "up", "down", "far down", "loss", "back" (after a loss), "" (about the same) or None"""
+    g = f["profit_growth"]
+    if not g:
+        return None
+    if g["now"] < 0:
+        return "loss"
+    if g["then"] <= 0:
+        return "back"
+    p = g["now"] / g["then"]
+    if f["currency"] == "TRY" and not f["real"]:            # rising prices raise it too
+        if f["real"] is None or not inflation:
+            return None
+        p /= 1 + inflation[1] / 100
+    return "up" if p > 1.1 else "far down" if p < 0.6 else "down" if p < 0.9 else ""
+
+
+def in_short(f, remarks, trend=None):
     say = dict(SHORT)
     lira = f["currency"] == "TRY"
     if f["bank"]:
@@ -267,7 +286,7 @@ def in_short(f, remarks):
         say["growth", "good"] += " faster than prices"
         say["growth", "watch"] = ("its income from interest is" if f["bank"] else "sales are") + " growing slower than prices"
     if f["margin"] is not None and f["margin"] < 0:
-        say["margin", "watch"] = "it is losing money"
+        say["margin", "watch"] = "it lost money over the past 12 months"
     by = {r["k"]: r for r in remarks}
     if by.get("debt", {}).get("chip") == "Less than its cash":
         say["debt", "good"] = "it has more cash than debt"
@@ -277,6 +296,15 @@ def in_short(f, remarks):
     if lira and p is not None and p < 0:
         say["growth", "watch"] = "sales are shrinking" if not f["bank"] else "its income from interest is shrinking"
     good, watch = ([say[r["k"], m] for r in remarks if r["mark"] == m and (r["k"], m) in say] for m in ("good", "watch"))
+    slower = lira and f["real"] is False and trend in ("down", "far down") and f["profit_growth"]["now"] > f["profit_growth"]["then"]
+    more = {"up": "its profit is growing", "back": "it makes a profit again", "down": "its profit is growing slower than prices" if slower else "its profit got smaller",
+            "far down": "its profit got much smaller", "loss": "it made a loss lately"}.get(trend)
+    if more and not (trend == "loss" and f["margin"] is not None and f["margin"] < 0):
+        list_, sales = (good, say["growth", "good"]) if trend in ("up", "back") else (watch, say["growth", "watch"])
+        if trend in ("up", "down") and not slower and sales in list_ and re.match("sales are (growing|shrinking)", sales):       # said together
+            list_[list_.index(sales)] = sales.replace("sales are", "sales and profit are")
+        else:
+            list_.insert(list_.index(sales) + 1 if sales in list_ else 0, more)
     out = []
     if good:
         out.append(listed(good) + ".")
@@ -288,9 +316,24 @@ def in_short(f, remarks):
     return " ".join(t[0].upper() + t[1:] for t in out)
 
 
+def verdict(f, remarks, trend):
+    """Points for what goes well and against what doesn't; growing sales and profits count most. None when too little is known."""
+    by = {r["k"]: r["mark"] for r in remarks}
+    points = sum({"good": good, "watch": -bad}.get(by.get(k), 0) for k, good, bad in
+                 (("growth", 1, 1), ("margin", 1, 1), ("capital", 1, 1), ("debt", 0.5, 0.5), ("cash", 0.5, 0.5), ("dividend", 0, 0.5)))
+    points += {"loss": -2, "back": 1, "up": 1, "down": -1, "far down": -1.5}.get(trend, 0)
+    if sum(k in by for k in ("growth", "margin", "capital")) + bool(trend) < 2:
+        return None
+    if points <= -1.5 or by.get("growth") == "watch" and trend in ("loss", "far down"):
+        return "bad"
+    loses = f["profit"] is not None and f["profit"] < 0
+    return "good" if points >= 2 and not loses and trend not in ("loss", "far down", "down") else "mixed"
+
+
 def about(name, f, inflation=None):
-    """{"remarks": [...], "short": one or two sentences} for one company of financials.of()."""
+    """{"remarks": [...], "short": one or two sentences, "verdict": how it is doing} for one company of financials.of()."""
     found = [price_remark(f)] + (bank_remarks(f, name) if f["bank"] else []) + \
             [growth_remark(f, inflation), margin_remark(f), debt_remark(f, name), cash_remark(f), dividend_remark(f)]
     found = [r for r in found if r]
-    return {"remarks": found, "short": in_short(f, found)}
+    trend = profit_trend(f, inflation)
+    return {"remarks": found, "short": in_short(f, found, trend), "verdict": verdict(f, found, trend)}

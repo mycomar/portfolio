@@ -1,10 +1,11 @@
 'use strict';
 /* The News page (companies, financials, economy, markets), and the figures, comments and news on a stock's own page.
    News is shown day by day: each day is one line that says what mattered, and opens to everything from that day.
+   Good news and companies that do well are green, bad news and companies that do badly red; the words always say it too.
    Loaded before app.js, whose helpers it uses once the page runs. Everything here is public, so hiding amounts changes nothing. */
 
 const NEWS_TABS = [['companies', 'Companies'], ['financials', 'Financials'], ['economy', 'Economy'], ['markets', 'Markets']];
-const NEWS_NEEDS = { companies: ['news'], financials: ['financials'], economy: ['economy'], markets: ['markets', 'economy'] };
+const NEWS_NEEDS = { companies: ['news', 'financials'], financials: ['financials'], economy: ['economy'], markets: ['markets', 'economy'] };
 const topics = () => [['big', 'Big news'], ['rates', PHONE ? 'Rates' : 'Interest rates'], ['rules', 'Rules'], ['economy', 'Economy']];
 const PAGE = 6;                        // financial headlines on a stock's page before "Show more"
 const newsData = {}, newsError = {};   // the last answer, and what went wrong, for each of the four
@@ -28,12 +29,23 @@ const monthYear = d => parseISO(d).toLocaleDateString('en-US', { month: 'short',
 const shortMonth = d => (PHONE ? monthYear(d).replace(/ \d\d(\d\d)$/, ' ’$1') : monthYear(d));     // Sep ’26: four or five of them next to each other
 const AREAS = { US: ['US', 'us', 'United States'], TR: ['TR', 'tr', 'Türkiye'], EU: ['EU', 'other', 'Europe'], W: ['World', 'other', 'World'] };
 
+/* ---------- good or bad: mood.py decides for a headline, remarks.py for a company */
+const moodOf = i => (i.m > 0 ? 'good' : i.m < 0 ? 'bad' : '');
+const moodTag = i => (i.m ? `<span class="mood ${moodOf(i)}">${i.m > 0 ? 'Good' : 'Bad'} news: ${esc(i.y)}</span>` : '');
+// How many of a day's headlines are good and bad, and which it mostly was: one alone says that only when it is the day's main headline
+const tally = (items, main) => { const g = items.filter(i => i.m > 0).length, b = items.filter(i => i.m < 0).length; return { g, b, mood: g + b < 2 && !main.m ? '' : g > 1.5 * b ? 'good' : b > 1.5 * g ? 'bad' : '' }; };
+const VERDICTS = { good: ['Doing well', 'rise'], mixed: ['Mixed', 'dot'], bad: ['Doing badly', 'fall'] };
+const verdictTag = (v, text) => (VERDICTS[v] ? `<span class="verdict ${v}">${icon(VERDICTS[v][1])}${text || VERDICTS[v][0]}</span>` : '');
+const verdictOf = symbol => (((newsData.financials || {}).figures || {})[symbol] || {}).verdict;
+const badge = symbol => { const v = VERDICTS[verdictOf(symbol)] ? verdictOf(symbol) : ''; return v ? `<span class="how ${v}">${icon(VERDICTS[v][1])}</span>` : ''; };
+const NEWS_MEANS = '<p class="page-note">Green is good news for someone who owns shares, red is bad news. The app decides this from the words of the headline, with fixed rules, so it can be wrong. Without a colour, the headline alone doesn’t tell.</p>';
+
 // One headline: opens the publisher's page. `mark` is the logo or the country in front of it
 function story(i, mark, { who = '', when = ago(i.at), top = false } = {}) {
   if (!/^https?:\/\//.test(i.u)) return '';
-  return `<a class="story" href="${esc(i.u)}" target="_blank" rel="noopener noreferrer">${mark}
+  return `<a class="story ${moodOf(i)}" href="${esc(i.u)}" target="_blank" rel="noopener noreferrer">${mark}
     <span class="story-text"><span class="story-title">${esc(i.t)}</span>
-    <small>${top ? '<span class="tag">Important</span>' : ''}${i.o ? '<span class="tag">Official</span>' : ''}${[who, i.s, when, i.n > 1 ? `${i.n} sources` : ''].filter(Boolean).map(esc).join(' · ')}</small></span></a>`;
+    <small>${moodTag(i)}${top ? '<span class="tag">Important</span>' : ''}${i.o ? '<span class="tag">Official</span>' : ''}${[who, i.s, when, i.n > 1 ? `${i.n} sources` : ''].filter(Boolean).map(esc).join(' · ')}</small></span></a>`;
 }
 const areaMark = i => { const [t, kind, name] = AREAS[i.a] || AREAS.W; return `<span class="tick area ${kind}" title="${name}">${t}</span>`; };
 
@@ -62,14 +74,15 @@ function dayList(list, key, say) {
     const when = i => (old || day.back === 0 ? ago(i.at) : clock(i.at));
     const show = s => story(s.i, s.mark, { who: s.who, when: when(s.i), top: top.includes(s) });
     const title = `<span class="day-name">${name}</span><span class="day-date">${[date, n === 1 ? '' : `${n} headlines`].filter(Boolean).join(' · ')}</span>`;
+    const { g, b, mood } = tally(day.items.map(s => s.i), main.i), count = n > 1 && g + b ? `<span class="tally">${g ? `<b class="good">${g} good</b>` : ''}${b ? `<b class="bad">${b} bad</b>` : ''}</span>` : '';
     // One headline is its own summary
-    if (n === 1) return `<section class="day single"><div class="day-head"><span class="day-title">${title}</span></div><div class="stories">${show(main)}</div></section>`;
+    if (n === 1) return `<section class="day single ${mood}"><div class="day-head"><span class="day-title">${title}</span></div><div class="stories">${show(main)}</div></section>`;
     const said = say(best, day);
-    return `<section class="day${open ? ' open' : ''}">
+    return `<section class="day ${mood}${open ? ' open' : ''}">
       <button type="button" class="day-head" data-day="${esc(id)}" aria-expanded="${open}">
-        <span class="day-title">${title}<svg class="i day-arrow" aria-hidden="true"><use href="#i-down"/></svg></span>
+        <span class="day-title">${title}${count}<svg class="i day-arrow" aria-hidden="true"><use href="#i-down"/></svg></span>
         ${said ? `<span class="day-say">${esc(said)}</span>` : ''}
-        <span class="day-main"><b>${top.length ? 'Most important' : 'Main headline'}:</b> ${esc(main.i.t)}</span>
+        <span class="day-main ${moodOf(main.i)}"><b>${top.length ? 'Most important' : 'Main headline'}${main.i.m ? `, ${moodOf(main.i)} news` : ''}:</b> ${esc(main.i.t)}</span>
       </button>
       ${open ? `<div class="stories">${[...top, ...day.items.filter(s => !top.includes(s))].map(show).join('')}</div>` : ''}
     </section>`;
@@ -124,7 +137,7 @@ async function loadNews(refresh) {
   await Promise.all(NEWS_NEEDS[state.newsTab].map(async k => {
     try { newsData[k] = await api(`/api/${k}${refresh ? '?refresh=1' : ''}`); newsError[k] = ''; }
     catch (e) { newsError[k] = e.message; }
-    if (state.view === 'news') { renderNews(); renderHead(); }
+    if (state.view === 'news') { redraw(); renderHead(); }
   }));
   loadLogos();
 }
@@ -162,7 +175,8 @@ function companiesPart() {
   if (!list.some(c => c.symbol === newsOf)) newsOf = '';
   const one = list.find(c => c.symbol === newsOf);
   const pick = (c, inside, name) => `<button type="button" class="pick ${c === newsOf ? 'active' : ''}" data-pick="${esc(c)}" aria-pressed="${c === newsOf}" title="${esc(name)}" aria-label="${esc(name)}">${inside}</button>`;
-  const strip = `<div class="picks" role="group" aria-label="Company">${pick('', '<span class="mark all">All</span>', 'All companies')}${list.map(c => pick(c.symbol, logo(c), shortName(c.name))).join('')}</div>`;
+  const strip = `<div class="picks" role="group" aria-label="Company">${pick('', '<span class="mark all">All</span>', 'All companies')}${list.map(c => pick(c.symbol, logo(c) + badge(c.symbol), shortName(c.name) + (verdictOf(c.symbol) ? `: ${VERDICTS[verdictOf(c.symbol)][0].toLowerCase()}` : ''))).join('')}</div>
+    ${list.some(c => verdictOf(c.symbol)) ? `<div class="how-key">How each company is doing, from its latest figures: ${Object.keys(VERDICTS).map(v => verdictTag(v)).join('')}</div>` : ''}`;
   const names = of => (of.length > 2 ? `${shortName(of[0].name)} and ${of.length - 1} more` : of.map(c => shortName(c.name)).join(', '));
   const seen = new Map();             // the same article can be about several companies
   (one ? [one] : list).forEach(c => (d.news[c.symbol] || []).forEach(i => {
@@ -172,11 +186,11 @@ function companiesPart() {
   const stories = [...seen.values()].map(s => ({ ...s, mark: logo(s.of[0]), who: one ? '' : names(s.of) }));
   return `<div class="card">
     ${strip}
-    <div class="card-head"><h2>${one ? esc(shortName(one.name)) : 'Your companies, day by day'}</h2>
+    <div class="card-head"><h2>${one ? `${esc(shortName(one.name))} ${verdictTag(verdictOf(one.symbol))}` : 'Your companies, day by day'}</h2>
       ${one ? `<button type="button" class="btn" data-open="${esc(one.symbol)}">Chart and figures</button>` : ''}</div>
     ${stories.length ? dayList(stories, `companies ${newsOf}`, items => companySays(items, one)) : `<div class="empty">No news${one ? ' about it' : ''} in the past few weeks.</div>`}
     ${follow}
-  </div>${d.failed ? '<p class="page-note">Some news couldn’t be renewed just now, so parts of this list may be older.</p>' : ''}`;
+  </div>${NEWS_MEANS}${d.failed ? '<p class="page-note">Some news couldn’t be renewed just now, so parts of this list may be older.</p>' : ''}`;
 }
 
 /* ---------- financials */
@@ -211,22 +225,24 @@ function financialsPart() {
   const span = !PHONE ? 6 : matchMedia('(max-width: 350px)').matches ? 3 : 4;       // as many columns as the phone's styles leave
   return `<div class="card">
     <div class="card-head"><div><h2>How your companies are doing</h2><div class="sub">Their latest quarter, compared with the same quarter a year before. Click one for its history.</div></div></div>
+    ${rows.some(c => d.figures[c.symbol].verdict) ? `<div class="verdicts">${Object.keys(VERDICTS).map(v => [v, rows.filter(c => d.figures[c.symbol].verdict === v).length]).filter(x => x[1]).map(([v, n]) => verdictTag(v, `${n} ${VERDICTS[v][0].toLowerCase()}`)).join('')}</div>` : ''}
     ${rows.length ? `<div class="table-wrap"><table class="data" id="figTable">
       <thead><tr><th class="l">Company</th><th>Quarter to</th><th>Sales</th><th>Profit</th><th title="How much of each 100 of sales is left as profit">Profit margin</th><th title="${PE_MEANS}">Price ÷ profit</th></tr></thead>
       <tbody>${rows.map(c => {
         const f = d.figures[c.symbol], q = f.quarters[f.quarters.length - 1] || f.years[f.years.length - 1], sales = f.bank ? q.interest : q.sales;
         const margin = !f.bank && sales > 0 && q.profit != null ? q.profit / sales : null;
-        return `<tr class="click" data-open="${esc(c.symbol)}" tabindex="0">
+        return `<tr class="click ${f.verdict || ''}" data-open="${esc(c.symbol)}" tabindex="0">
           <td class="l">${stockCell(c)}</td>
           <td class="muted">${monthYear(q.end)}</td>
           <td><div class="cm">${big(sales, f.currency)}</div><div class="cs">${change(f.sales_growth, f.currency)}</div></td>
           <td><div class="cm${q.profit < 0 ? ' down' : ''}">${big(q.profit, f.currency)}</div><div class="cs">${change(f.profit_growth, f.currency)}</div></td>
           <td>${margin == null ? '<span class="faint">—</span>' : pct(margin, { sign: false, dp: 1 })}</td>
           <td><div class="cm">${f.pe ? f.pe.toFixed(1) : `<span class="faint">${f.profit < 0 ? 'Loss' : '—'}</span>`}</div><div class="cs">${esc(usual(f))}</div></td></tr>
-          ${f.short ? `<tr class="click said" data-open="${esc(c.symbol)}"><td class="l" colspan="${span}">${esc(PHONE ? f.short : f.short.replace(/ ?Compared with its profit.*$/, ''))}</td></tr>` : ''}`;      // on the Mac how its price compares is in the last column
+          ${f.short || f.verdict ? `<tr class="click said ${f.verdict || ''}" data-open="${esc(c.symbol)}"><td class="l" colspan="${span}">${verdictTag(f.verdict)} ${esc(PHONE ? f.short : f.short.replace(/ ?Compared with its profit.*$/, ''))}</td></tr>` : ''}`;      // on the Mac how its price compares is in the last column
       }).join('')}</tbody></table></div>` : '<div class="empty">None of them has published figures.</div>'}
     <div class="notes-foot">
       ${PHONE ? '<p>These are for the latest quarter, compared with the same quarter a year before. Tap a company for its history.</p>' : ''}
+      ${rows.some(c => d.figures[c.symbol].verdict) ? '<p><b>Doing well, mixed or badly</b> is about the business: whether its sales and profit grow, how much of its sales is left as profit, and its debt and cash. It says nothing about whether the share price is high or low.</p>' : ''}
       <p><b>Price ÷ profit</b> ${esc(PE_MEANS.charAt(0).toLowerCase() + PE_MEANS.slice(1).replace('How', 'how'))}</p>
       <p>“Usual” compares it with the company’s own past four years.</p>
       ${inflationNote(rows.filter(c => isTR(c.symbol)).map(c => [c, d.figures[c.symbol]]))}
@@ -257,7 +273,7 @@ function economyPart() {
     <div class="card">
       <div class="card-head"><div class="seg" id="topicSeg" role="group" aria-label="Topic">${topics().map(([v, l]) => `<button type="button" data-topic="${v}" class="${v === topic ? 'active' : ''}" aria-pressed="${v === topic}">${l}</button>`).join('')}</div></div>
       ${items.length ? dayList(items.map(i => ({ i, mark: areaMark(i) })), `economy ${topic}`, (list, day) => economySays(topic === 'big' || topic === 'economy' ? list : [], day, topic === 'big' || topic === 'rates' ? d.rates : [])) : '<div class="empty">Nothing new here.</div>'}
-    </div>${d.failed.length ? `<p class="page-note">${d.failed.length > 4 ? 'Several sources aren’t answering just now' : `Not answering just now: ${esc(andList(d.failed))}`}. What was read before is still shown.</p>` : ''}`;
+    </div>${NEWS_MEANS}${d.failed.length ? `<p class="page-note">${d.failed.length > 4 ? 'Several sources aren’t answering just now' : `Not answering just now: ${esc(andList(d.failed))}`}. What was read before is still shown.</p>` : ''}`;
 }
 
 /* ---------- markets */
@@ -286,7 +302,7 @@ function marketsPart() {
     </div>
     <div class="card"><div class="card-head"><h2>Market news, day by day</h2></div>
       ${news.length ? dayList(news.map(i => ({ i, mark: areaMark(i) })), 'markets', (_, day) => marketSays(day)) : `<div class="empty">${newsData.economy || newsError.economy ? 'Nothing new here.' : 'Getting the news…'}</div>`}
-    </div>`;
+    </div>${news.length ? NEWS_MEANS : ''}`;
 }
 
 document.addEventListener('click', e => {
@@ -314,7 +330,7 @@ function redraw(focus) {
   const x = $('.picks') ? $('.picks').scrollLeft : 0, keys = !!$('#newsBody :focus-visible');
   renderNews();
   if ($('.picks')) $('.picks').scrollLeft = x;
-  if (keys && $(focus)) $(focus).focus();
+  if (keys && focus && $(focus)) $(focus).focus();
 }
 
 /* ============================================================ on a stock's own page */
@@ -338,7 +354,7 @@ async function loadCompany(d) {
   if (here()) drawCompany(d);
 }
 
-const MARKS = { good: ['i-check', 'Good'], watch: ['i-alert', 'Worth watching'] };
+const MARKS = { good: ['i-check', 'Good'], watch: ['i-alert', 'Not good'] };
 function remark(r) {
   const [sign, means] = MARKS[r.mark] || ['i-dot', ''];
   return `<details class="remark ${r.mark}" ${r.k === 'price' ? 'open' : ''}><summary><svg class="i" ${means ? `role="img" aria-label="${means}"` : 'aria-hidden="true"'}><use href="#${sign}"/></svg>
@@ -366,6 +382,7 @@ function drawCompany(d) {
   const { figures: f, news, later } = companyData[d.symbol] || {}, el = $('#companyPart');
   if (figChart) { figChart.destroy(); figChart = null; }
   if (later) { el.innerHTML = ''; return; }
+  if ($('#verdictHere')) $('#verdictHere').innerHTML = verdictTag((f || {}).verdict);
   const out = [], opened = new Map($$('#companyPart .remark').map(x => [$('.remark-name', x).textContent, x.open]));
   if (f) {
     const by = prefs.get('figBy', 'years'), rows = f[by].length ? by : f.years.length ? 'years' : 'quarters', cols = [...f[rows]].reverse();
@@ -377,7 +394,7 @@ function drawCompany(d) {
     };
     const head = c => (rows === 'years' && c.end.slice(5, 7) === '12' ? c.end.slice(0, 4) : shortMonth(c.end));
     const stat = (label, v) => `<div><div class="label">${label}</div><div class="v">${v}</div></div>`, what = f.bank ? 'Interest income' : 'Sales';
-    if (f.remarks && f.remarks.length) out.push(`<div class="part-head"><h3>What its numbers say</h3></div>
+    if (f.remarks && f.remarks.length) out.push(`<div class="part-head"><h3>What its numbers say</h3>${verdictTag(f.verdict)}</div>
       ${f.short ? `<p class="short">${esc(f.short)}</p>` : ''}
       ${f.remarks.filter(r => r.k === 'price').map(remark).join('')}${priceCompared(f, d)}
       ${f.remarks.filter(r => r.k !== 'price').map(remark).join('')}
@@ -415,7 +432,7 @@ function drawCompanyNews() {
       <div class="stories financial">${shown.map(i => story(i, '', { top: matters(i) >= IMPORTANT + 1 })).join('')}</div>
       ${money.length > shown.length ? `<div class="more"><button type="button" class="btn" data-more>Show ${money.length - shown.length} more</button></div>` : ''}` : ''}
     <div class="part-head"><h3>All its news, day by day</h3></div>
-    ${dayList(news.map(i => ({ i, mark: '', of: [d] })), `page ${d.symbol}`, items => companySays(items, d))}`;
+    ${dayList(news.map(i => ({ i, mark: '', of: [d] })), `page ${d.symbol}`, items => companySays(items, d))}${NEWS_MEANS}`;
 }
 
 function drawFigures(f, rows, by) {

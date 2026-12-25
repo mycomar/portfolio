@@ -790,7 +790,7 @@ async function openHolding(symbol) {
   $('#modalBody').innerHTML = `
     <div class="modal-head">
       <div class="stock">${logo(d, 'lg')}
-        <div><h2 title="${esc(d.name)}">${esc(shortName(d.name))}</h2>
+        <div><h2 title="${esc(d.name)}">${esc(shortName(d.name))}</h2><span id="verdictHere"></span>
         <div class="sub">${esc(d.display_symbol)} · ${esc(d.exchange)} · prices in ${esc(nc)}${row && row.accounts ? ' · ' + esc(row.accounts.join(', ')) : ''}</div></div></div>
       <button class="close-x" data-close aria-label="Close">×</button>
     </div>

@@ -1,5 +1,6 @@
 /* ============================================================ tokens
-   Green and red only ever mean gain and loss. Blue, amber and violet say which market something belongs to. */
+   Green and red mean good and bad: gain and loss, good and bad news, a company that does well or badly. Nothing else is green or red.
+   Blue, amber and violet say which market something belongs to. */
 :root {
   color-scheme: light;
   --bg: #f1f3f6;
@@ -21,7 +22,8 @@
   --s1: #2563c9;            /* series: price */
   --up: #0a7a3b;
   --down: #cc2b31;
-  --down-wash: rgba(204, 43, 49, 0.09);
+  --up-wash: #e4f6ea;
+  --down-wash: #fdebeb;
   --us: #1d5bb8;   --us-wash: #e6effc;   --us-bar: #2563c9;
   --tr: #8a5600;   --tr-wash: #fbf0da;   --tr-bar: #c07f0a;
   --fund: #6b3fc0; --fund-wash: #f0e9fc; --fund-bar: #a878ea;
@@ -62,7 +64,8 @@
     --s1: #4f90ee;
     --up: #4fce84;
     --down: #ff7b7b;
-    --down-wash: rgba(255, 123, 123, 0.14);
+    --up-wash: #17342a;
+    --down-wash: #3b2229;
     --us: #8ab8f8;   --us-wash: #1f2f47;   --us-bar: #3f7fe0;
     --tr: #efbd62;   --tr-wash: #372c18;   --tr-bar: #cf9124;
     --fund: #c3a6f7; --fund-wash: #2d2544; --fund-bar: #bd9af5;
@@ -350,27 +353,54 @@ table.data tfoot td { font-weight: 650; border-top: 1px solid var(--axis); borde
 .stories { display: flex; flex-direction: column; }
 .story { display: flex; align-items: flex-start; gap: 14px; padding: 11px 10px; margin: 0 -10px; border-radius: 10px; color: inherit; text-decoration: none; }
 .story:hover { background: var(--surface-2); }
-.story + .story:not(:hover, .story:hover + *) { background: linear-gradient(var(--line), var(--line)) 10px 0 / calc(100% - 20px) 1px no-repeat; }
+.story:not(.good, .bad) + .story:not(.good, .bad, :hover, .story:hover + *) { background: linear-gradient(var(--line), var(--line)) 10px 0 / calc(100% - 20px) 1px no-repeat; }
+.story.good, .story.good:hover { background: var(--up-wash); }
+.story.bad, .story.bad:hover { background: var(--down-wash); }
+.story:is(.good, .bad) { margin-block: 2px; }
+.story:hover .story-title { text-decoration: underline; text-decoration-color: var(--axis); text-underline-offset: 3px; }
 .story:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .story-text { min-width: 0; flex: 1; }
 .story-title { display: block; font-weight: 550; font-size: 14.5px; line-height: 1.4; max-width: 90ch; overflow-wrap: anywhere; text-wrap: pretty; }
-.story small { display: flex; align-items: center; gap: 7px; margin-top: 3px; color: var(--ink-2); font-size: 12.5px; }
+.story small { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; margin-top: 3px; color: var(--ink-2); font-size: 12.5px; }
 .story .tag { flex: none; background: var(--accent-wash); color: var(--accent-ink); }
+
+/* good or bad: a headline, a day, a company */
+.mood { flex: none; font-weight: 650; }
+.mood.good, .tally .good, .day-main.good b { color: var(--up); }
+.mood.bad, .tally .bad, .day-main.bad b { color: var(--down); }
+.tally { display: inline-flex; gap: 6px; font-size: 12.5px; }
+.tally b { padding: 1px 8px; border-radius: 999px; font-weight: 650; white-space: nowrap; }
+.tally .good, .verdict.good { background: var(--up-wash); }
+.tally .bad, .verdict.bad { background: var(--down-wash); }
+.verdict { display: inline-flex; align-items: center; gap: 4px; padding: 2px 10px 2px 7px; border-radius: 999px; font: 650 12.5px/1.5 var(--font); white-space: nowrap; background: var(--surface-3); color: var(--ink-2); vertical-align: middle; }
+.verdict.good { color: var(--up); }
+.verdict.bad { color: var(--down); }
+.verdict .i { width: 13px; height: 13px; stroke-width: 3; }
+.verdicts { display: flex; flex-wrap: wrap; gap: 6px; margin: -4px 0 14px; }
+.modal-head h2:has(+ #verdictHere) { display: inline; margin-right: 8px; vertical-align: middle; }
+.pick { position: relative; }
+.how { position: absolute; right: -1px; bottom: -1px; width: 17px; height: 17px; box-sizing: border-box; display: grid; place-items: center; border-radius: 50%; border: 2px solid var(--surface); background: var(--ink-3); color: var(--surface); }
+.how.good { background: var(--up); }
+.how.bad { background: var(--down); }
+.how .i { width: 9px; height: 9px; stroke-width: 4; }
+.how-key { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: -6px 0 18px; color: var(--ink-2); font-size: 12.5px; }
 
 /* each day is a point on a line: its name, what mattered, and all of it when opened */
 .days { position: relative; padding-left: 22px; }
 .days::before { content: ""; position: absolute; left: 5px; top: 18px; bottom: 18px; width: 2px; border-radius: 1px; background: var(--line); }
 .day { position: relative; }
-.day::before { content: ""; position: absolute; left: -22px; top: 17px; width: 12px; height: 12px; border-radius: 50%; background: var(--surface); border: 3px solid var(--axis); box-sizing: border-box; }
-.day:first-child::before { border-color: var(--accent); }
-.day.open::before { background: var(--accent); border-color: var(--accent); }
+.day::before { content: ""; position: absolute; left: -22px; top: 17px; width: 12px; height: 12px; border-radius: 50%; background: var(--surface); border: 3px solid var(--dot, var(--axis)); box-sizing: border-box; }
+.day.good { --dot: var(--up); }
+.day.bad { --dot: var(--down); }
+.day.open::before { background: var(--dot, var(--axis)); }
 .day-head { display: block; width: calc(100% + 20px); margin: 0 -10px; padding: 11px 10px 12px; border: 0; border-radius: 10px; background: none; color: inherit; font: inherit; text-align: left; }
 button.day-head { cursor: pointer; }
 @media (hover: hover) { button.day-head:hover { background: var(--surface-2); } }
 .day-head:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
-.day-title { display: flex; align-items: baseline; gap: 10px; }
+.day-title { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; padding-right: 26px; position: relative; }
 .day-name { font: 700 17px/1.4 var(--round); }
 .day-date { color: var(--ink-2); font-size: 13px; }
+.day-title .day-arrow { position: absolute; right: 0; top: 4px; }
 .day-arrow { flex: none; width: 18px; height: 18px; margin-left: auto; align-self: center; color: var(--ink-3); transition: transform 0.15s; }
 .day.open .day-arrow, .remark[open] .day-arrow { transform: rotate(180deg); }
 .day-say, .day-main { display: block; margin-top: 3px; line-height: 1.45; max-width: 90ch; overflow-wrap: anywhere; text-wrap: pretty; }
@@ -411,8 +441,10 @@ button.day-head { cursor: pointer; }
 .remark summary::-webkit-details-marker { display: none; }
 .remark summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .remark summary > .i:first-child { flex: none; width: 24px; height: 24px; padding: 5px; box-sizing: border-box; border-radius: 50%; background: var(--surface-3); color: var(--ink-2); stroke-width: 2.6; }
-.remark.good summary > .i:first-child { background: var(--accent-wash); color: var(--accent-ink); }
-.remark.watch summary > .i:first-child { background: var(--warn-bg); color: var(--warn-ink); }
+.remark.good summary > .i:first-child { background: var(--up-wash); color: var(--up); }
+.remark.watch summary > .i:first-child { background: var(--down-wash); color: var(--down); }
+.remark.good .tag { background: var(--up-wash); color: var(--up); }
+.remark.watch .tag { background: var(--down-wash); color: var(--down); }
 .remark-head { flex: 1; min-width: 0; display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px; }
 .remark-name { font-weight: 550; }
 .remark b { font-variant-numeric: tabular-nums; }
@@ -437,7 +469,20 @@ button.day-head { cursor: pointer; }
 .legend .box.pale { opacity: 0.36; }
 .fig-box { height: 190px; margin: 6px 0 10px; }
 #figTable tr:has(+ .said) td { border-bottom: 0; padding-bottom: 2px; }
-#figTable .said td { padding-top: 0; padding-left: 46px; color: var(--ink-2); font-size: 13px; line-height: 1.45; white-space: normal; text-wrap: pretty; }
+#figTable { width: calc(100% + 20px); margin: 0 -10px; }
+#figTable :is(th, td):first-child { padding-left: 10px; }
+#figTable :is(th, td):last-child { padding-right: 10px; }
+#figTable tr.good { --box: var(--up-wash); }
+#figTable tr.bad { --box: var(--down-wash); }
+#figTable tr:is(.good, .bad) > td { background: var(--box); }
+#figTable tr:is(.good, .bad):not(.said) > td { box-shadow: 0 1px var(--box); }      /* no hairlines between the cells */
+#figTable tr:is(.good, .bad):not(.said) > td:not(:last-child) { box-shadow: 1px 0 var(--box), 0 1px var(--box); }
+#figTable tr:not(.said) > td:first-child { border-top-left-radius: 10px; }
+#figTable tr:not(.said) > td:last-child { border-top-right-radius: 10px; }
+#figTable .said > td { border-radius: 0 0 10px 10px; border-bottom: 5px solid var(--surface); }
+#figTable .verdict { margin-right: 4px; }
+#figTable :is(.good, .bad) .verdict { background: var(--surface); }
+#figTable .said td { padding-top: 0; padding-left: 56px; color: var(--ink-2); font-size: 13px; line-height: 1.45; white-space: normal; text-wrap: pretty; }
 .fin tbody th { font-weight: 500; color: var(--ink); font-size: 14px; padding: 9px 12px 9px 0; }
 .fin tbody tr:last-child th { border-bottom: 0; }
 .fin td { padding-top: 9px; padding-bottom: 9px; }

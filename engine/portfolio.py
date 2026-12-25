@@ -571,7 +571,24 @@ def markets(conn, force=False):
         ccy = {"GRAM": "TRY", "GC=F": "USD", "BZ=F": "USD", "BTC-USD": "USD"}.get(s)
         items.append({"group": group, "symbol": s, "name": name, "price": p["now"], "currency": ccy, "points": points,
                       "moves": {k: change(p[k]) for k in ("D", "1W", "1M", "YTD", "1Y")}})
-    return {"items": items, "updated_at": max((q.get("fetched_at") or 0 for q in quotes.values()), default=0), "warnings": md.warnings}
+    return {"items": items, "days": market_days(quotes, hist), "updated_at": max((q.get("fetched_at") or 0 for q in quotes.values()), default=0),
+            "warnings": md.warnings}
+
+
+def market_days(quotes, hist):
+    """{day: {symbol: how much it moved that day}} for the past week or so, for the summary of each day's news."""
+    out = {}
+    for s in ("^GSPC", "XU100.IS", "GC=F", "USDTRY=X"):
+        dates, closes = hist[s]
+        for i in range(max(1, len(dates) - 9), len(dates)):
+            if closes[i - 1]:
+                out.setdefault(dates[i], {})[s] = round(closes[i] / closes[i - 1] - 1, 5)
+        q = quotes.get(s) or {}
+        if q.get("price") and q.get("prev_close") and q.get("quote_time"):          # the newest day, up to now
+            day = dt.datetime.fromtimestamp(q["quote_time"], dt.timezone(dt.timedelta(hours=-5 if s == "^GSPC" else 3))).date()
+            if day.weekday() < 5:
+                out.setdefault(day.isoformat(), {})[s] = round(q["price"] / q["prev_close"] - 1, 5)
+    return out
 
 
 def symbol_detail(conn, symbol, display_ccy="USD"):

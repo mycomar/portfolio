@@ -160,7 +160,7 @@ def read_news(conn):
 
     out = {}
     for name, read in (("news", about_companies), ("economy", lambda: news.economy(conn)), ("financials", figures),
-                       ("markets", lambda: portfolio.markets(conn, force=True)), ("ideas", lambda: ideas.look(conn, budget=200 if new_version() else 24))):
+                       ("markets", lambda: portfolio.markets(conn, force=True)), ("week", lambda: ideas.week(conn)), ("ideas", lambda: ideas.look(conn, budget=200 if new_version() else 24))):
         try:
             part = read()
             json.dumps(part, allow_nan=False)        # something unreadable in it would stop the whole file

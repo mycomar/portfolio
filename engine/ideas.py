@@ -1,6 +1,6 @@
-"""The weekly look: how the past seven days went for shares, and which companies stand out.
+"""Which companies stand out (Watchlist), and how the past seven days went for shares (News, Markets).
 
-It goes through the companies held or watched and about 120 well-known ones (US and Borsa Istanbul), and sorts them with fixed rules
+`look` goes through the companies held or watched and about 120 well-known ones (US and Borsa Istanbul), and sorts them with fixed rules
 on their figures (financials.py, remarks.py), their price and the week's headlines (news.py, mood.py):
   look    doing well by its figures, and its price is high neither for the company itself nor next to the others
   wait    doing well too, but something speaks for patience: a high price, a one-time profit, a sharp fall, bad news this week
@@ -240,13 +240,13 @@ def of_market(area, name, index, called, moves, economy):
 
 
 def of_mine(companies, saved, heads):
-    """The week of the companies held, in a sentence or two."""
+    """The week of the stocks held, in a sentence or two."""
     held = [c for c in companies if c["held"]]
     moves = sorted(((saved[c["symbol"]]["moves"]["1W"], c) for c in held if saved.get(c["symbol"]) and saved[c["symbol"]]["moves"].get("1W") is not None), key=lambda x: x[0])
     if not moves:
         return None
     up, down = sum(m > 0.0005 for m, _ in moves), sum(m < -0.0005 for m, _ in moves)
-    text = ["Of your %d companies, %d rose and %d fell in the past week." % (len(moves), up, down) if len(moves) > 1 else ""]
+    text = ["Of your %d stocks, %d rose and %d fell in the past week." % (len(moves), up, down) if len(moves) > 1 else ""]
     if len(moves) > 1:
         text.append("%s did best (%s%s) and %s worst (%s%s)." % (remarks.short_name(moves[-1][1]["name"]), "+" if moves[-1][0] > 0 else "−", percent(moves[-1][0]),
                                                                 remarks.short_name(moves[0][1]["name"]), "+" if moves[0][0] > 0 else "−", percent(moves[0][0])))
@@ -259,7 +259,26 @@ def of_mine(companies, saved, heads):
     return {"level": 2 if a >= 4.5 else 1 if a >= 1.5 else -2 if a <= -4.5 else -1 if a <= -1.5 else 0, "text": " ".join(t for t in text if t)}
 
 
-# ---------------------------------------------------------------- all of it
+def week(conn):
+    """The past seven days of the markets and of the companies held, for News, Markets."""
+    companies = portfolio.followed(conn)
+    held = [c["symbol"] for c in companies if c["held"]]
+    md = MarketData(conn)
+    quotes, start = md.quotes(held), dt.date.today() - dt.timedelta(days=7)
+    md.ensure_history(held, (dt.date.today() - dt.timedelta(days=372)).isoformat())
+    hist = md.history(held)
+    own = {}
+    for s in held:
+        now, then = (quotes.get(s) or {}).get("price"), portfolio._close_at(hist[s], start)
+        own[s] = {"moves": {"1W": round(now / then - 1, 4) if now and then else None}}
+    heads, _, _ = news.companies(conn, sorted(c["symbol"] for c in companies))
+    economy, markets = news.economy(conn), portfolio.markets(conn)
+    moves = {i["symbol"]: i["moves"] for i in markets["items"]}
+    return {"start": start.isoformat(), "end": dt.date.today().isoformat(), "markets": [of_market(*p, moves, economy) for p in PLACES],
+            "mine": of_mine(companies, own, heads)}
+
+
+# ---------------------------------------------------------------- the companies that stand out, for the Watchlist
 def look(conn, budget=STEP):
     companies = portfolio.followed(conn)
     mine, held = {c["symbol"] for c in companies}, {c["symbol"] for c in companies if c["held"]}
@@ -292,9 +311,4 @@ def look(conn, budget=STEP):
             here = [r for r in rows if place(r["symbol"]) == area]
             others = [r for r in here if r["symbol"] not in mine][:SHOWN]
             out[kind] += [r for r in here if r["symbol"] in mine or r in others]
-    economy, markets = news.economy(conn), portfolio.markets(conn)
-    moves = {i["symbol"]: i["moves"] for i in markets["items"]}
-    day = dt.date.today()
-    return dict(out, week={"start": (day - dt.timedelta(days=7)).isoformat(), "end": day.isoformat(),
-                           "markets": [of_market(*p, moves, economy) for p in PLACES], "mine": of_mine(companies, saved, heads)},
-                left=left, all=len(symbols), studied=len(saved), updated_at=int(time.time()))
+    return dict(out, left=left, all=len(symbols), studied=len(saved), updated_at=int(time.time()))

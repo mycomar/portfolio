@@ -223,6 +223,8 @@ async function refreshAll({ refresh = false } = {}) {
       renderReturns();
     } else if (state.view === 'watchlist') {
       renderWatchlist();
+      renderLook();
+      loadLook();
     } else if (state.view === 'news') {
       renderNews();
       loadNews(refresh);
@@ -256,11 +258,11 @@ async function loadMoves() {
 let logos = {}, logosComing = false;
 const logoSheet = document.head.appendChild(document.createElement('style'));
 async function loadLogos() {
-  const shown = [...state.data.holdings, ...state.data.closed, ...((state.watch && state.watch.items) || []), ...((newsData.news && newsData.news.companies) || [])];
+  const shown = [...state.data.holdings, ...state.data.closed, ...((state.watch && state.watch.items) || []), ...((newsData.news && newsData.news.companies) || []), ...lookRows()];
   if (logosComing || shown.every(r => r.symbol in logos)) return;
   logosComing = true;
   try {
-    logos = (await api('/api/logos')).logos || {};
+    logos = (await api(`/api/logos?more=${lookRows().map(r => r.symbol).join(',')}`)).logos || {};
     logoSheet.textContent = Object.entries(logos).filter(([, u]) => /^data:image\/(png|jpeg);base64,[\w+/=]+$/.test(u || ''))
       .map(([s, u]) => `.mark[data-logo="${CSS.escape(s)}"]{background:#141a23 url("${u}") center/cover no-repeat;font-size:0}`).join('\n');
   } catch { /* the tickers stay; asked again with the next prices */ }

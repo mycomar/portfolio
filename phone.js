@@ -327,6 +327,7 @@ window.PT_API = (() => {
     // News, figures and markets come in the same file. One from before the News page doesn't have them yet
     const part = { '/api/news': 'news', '/api/economy': 'economy', '/api/financials': 'financials', '/api/markets': 'markets' }[url.pathname];
     if (part) return snap[part] || { later: true };
+    if (url.pathname === '/api/look') return snap.ideas || { later: true };
     if (url.pathname === '/api/company') {
       const s = q.get('symbol');
       return snap.news || snap.financials ? { news: ((snap.news || {}).news || {})[s], figures: ((snap.financials || {}).figures || {})[s] } : { later: true };

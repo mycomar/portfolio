@@ -1,7 +1,7 @@
 'use strict';
 /* The News page (companies, financials, economy, markets), and the figures, comments and news on a stock's own page.
    News is shown day by day: each day is one line that says what mattered, and opens to everything from that day.
-   Good news and companies that do well are green, bad news and companies that do badly red; the words always say it too.
+   News has five levels from good (green) to bad (red), companies three; the words always say it too.
    Loaded before app.js, whose helpers it uses once the page runs. Everything here is public, so hiding amounts changes nothing. */
 
 const NEWS_TABS = [['companies', 'Companies'], ['financials', 'Financials'], ['economy', 'Economy'], ['markets', 'Markets']];
@@ -30,20 +30,23 @@ const shortMonth = d => (PHONE ? monthYear(d).replace(/ \d\d(\d\d)$/, ' ’$1') 
 const AREAS = { US: ['US', 'us', 'United States'], TR: ['TR', 'tr', 'Türkiye'], EU: ['EU', 'other', 'Europe'], W: ['World', 'other', 'World'] };
 
 /* ---------- good or bad: mood.py decides for a headline, remarks.py for a company */
-const moodOf = i => (i.m > 0 ? 'good' : i.m < 0 ? 'bad' : '');
-const moodTag = i => (i.m ? `<span class="mood ${moodOf(i)}">${i.m > 0 ? 'Good' : 'Bad'} news: ${esc(i.y)}</span>` : '');
-// How many of a day's headlines are good and bad, and which it mostly was: one alone says that only when it is the day's main headline
-const tally = (items, main) => { const g = items.filter(i => i.m > 0).length, b = items.filter(i => i.m < 0).length; return { g, b, mood: g + b < 2 && !main.m ? '' : g > 1.5 * b ? 'good' : b > 1.5 * g ? 'bad' : '' }; };
+const LEVELS = { '2': ['good very', 'Good'], '1': ['good', 'Slightly good'], '0': ['neutral', 'Neutral'], '-1': ['bad', 'Slightly bad'], '-2': ['bad very', 'Bad'] };
+const levelOf = m => LEVELS[Math.max(-2, Math.min(2, Math.round(m || 0)))];
+const moodTag = i => `<span class="mood ${levelOf(i.m)[0]}">${levelOf(i.m)[1]}${i.y ? `: ${esc(i.y)}` : ''}</span>`;
+// How many of a day's headlines are good and bad, and the level of them together: the average of those that say something.
+// One alone decides only when it is the day's main headline
+const tally = (items, main) => { const g = items.filter(i => i.m > 0).length, b = items.filter(i => i.m < 0).length; return { g, b, level: g + b < 2 && !main.m ? 0 : levelTogether(items) }; };
+const levelTogether = items => { const v = items.map(i => i.m || 0).filter(Boolean), a = v.reduce((x, y) => x + y, 0) / (v.length || 1); return a > 1.2 ? 2 : a > 0.25 ? 1 : a < -1.2 ? -2 : a < -0.25 ? -1 : 0; };
 const VERDICTS = { good: ['Doing well', 'rise'], mixed: ['Mixed', 'dot'], bad: ['Doing badly', 'fall'] };
 const verdictTag = (v, text) => (VERDICTS[v] ? `<span class="verdict ${v}">${icon(VERDICTS[v][1])}${text || VERDICTS[v][0]}</span>` : '');
 const verdictOf = symbol => (((newsData.financials || {}).figures || {})[symbol] || {}).verdict;
 const badge = symbol => { const v = VERDICTS[verdictOf(symbol)] ? verdictOf(symbol) : ''; return v ? `<span class="how ${v}">${icon(VERDICTS[v][1])}</span>` : ''; };
-const NEWS_MEANS = '<p class="page-note">Green is good news for someone who owns shares, red is bad news. The app decides this from the words of the headline, with fixed rules, so it can be wrong. Without a colour, the headline alone doesn’t tell.</p>';
+const NEWS_MEANS = '<p class="page-note">From good to bad is meant for someone who owns shares. The app decides it from the words of the headline, with fixed rules, so it can be wrong. Neutral also means that the headline alone doesn’t tell.</p>';
 
 // One headline: opens the publisher's page. `mark` is the logo or the country in front of it
 function story(i, mark, { who = '', when = ago(i.at), top = false } = {}) {
   if (!/^https?:\/\//.test(i.u)) return '';
-  return `<a class="story ${moodOf(i)}" href="${esc(i.u)}" target="_blank" rel="noopener noreferrer">${mark}
+  return `<a class="story ${levelOf(i.m)[0]}" href="${esc(i.u)}" target="_blank" rel="noopener noreferrer">${mark}
     <span class="story-text"><span class="story-title">${esc(i.t)}</span>
     <small>${moodTag(i)}${top ? '<span class="tag">Important</span>' : ''}${i.o ? '<span class="tag">Official</span>' : ''}${[who, i.s, when, i.n > 1 ? `${i.n} sources` : ''].filter(Boolean).map(esc).join(' · ')}</small></span></a>`;
 }
@@ -74,7 +77,8 @@ function dayList(list, key, say) {
     const when = i => (old || day.back === 0 ? ago(i.at) : clock(i.at));
     const show = s => story(s.i, s.mark, { who: s.who, when: when(s.i), top: top.includes(s) });
     const title = `<span class="day-name">${name}</span><span class="day-date">${[date, n === 1 ? '' : `${n} headlines`].filter(Boolean).join(' · ')}</span>`;
-    const { g, b, mood } = tally(day.items.map(s => s.i), main.i), count = n > 1 && g + b ? `<span class="tally">${g ? `<b class="good">${g} good</b>` : ''}${b ? `<b class="bad">${b} bad</b>` : ''}</span>` : '';
+    const { g, b, level } = tally(day.items.map(s => s.i), main.i), [mood, says] = levelOf(level);
+    const count = n > 1 ? `<span class="tally"><b class="${mood}">${says}</b>${g + b ? `<span>${[g ? `${g} good` : '', b ? `${b} bad` : ''].filter(Boolean).join(', ')}</span>` : ''}</span>` : '';
     // One headline is its own summary
     if (n === 1) return `<section class="day single ${mood}"><div class="day-head"><span class="day-title">${title}</span></div><div class="stories">${show(main)}</div></section>`;
     const said = say(best, day);
@@ -82,7 +86,7 @@ function dayList(list, key, say) {
       <button type="button" class="day-head" data-day="${esc(id)}" aria-expanded="${open}">
         <span class="day-title">${title}${count}<svg class="i day-arrow" aria-hidden="true"><use href="#i-down"/></svg></span>
         ${said ? `<span class="day-say">${esc(said)}</span>` : ''}
-        <span class="day-main ${moodOf(main.i)}"><b>${top.length ? 'Most important' : 'Main headline'}${main.i.m ? `, ${moodOf(main.i)} news` : ''}:</b> ${esc(main.i.t)}</span>
+        <span class="day-main ${levelOf(main.i.m)[0]}"><b>${top.length ? 'Most important' : 'Main headline'}${main.i.m ? `, ${levelOf(main.i.m)[1].toLowerCase()}` : ''}:</b> ${esc(main.i.t)}</span>
       </button>
       ${open ? `<div class="stories">${[...top, ...day.items.filter(s => !top.includes(s))].map(show).join('')}</div>` : ''}
     </section>`;

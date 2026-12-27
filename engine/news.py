@@ -10,7 +10,7 @@ Interest rates    New York Fed, the Turkish central bank (TCMB) and the European
 A site only lists its latest headlines, so what was read before is kept and new ones are added to it: that is how the pages can
 show a whole day, and the week behind it. Each headline also gets what it is about (e) and how much it matters (w), from its words,
 who wrote it and how many papers told it. The pages build each day's summary from those two. When its words say so clearly, it is
-also marked as good or bad news for someone who owns shares (m: 1 or -1) with the reason (y), see mood.py.
+also marked from good (m: 2) to bad (-2) news for someone who owns shares, with the reason (y), see mood.py.
 """
 import csv
 import datetime as dt
@@ -243,7 +243,7 @@ def rated(i):
 
 
 def coloured(i, is_it=None, name=""):
-    """The headline with m (1 good, -1 bad) and y (why, in a few words) when its words are clear about it."""
+    """The headline with m (from 2 good to -2 bad) and y (why, in a few words) when its words tell."""
     told = mood.tell(i["t"], is_it, name)
     return dict(i, m=told[0], y=told[1]) if told else i
 
@@ -385,6 +385,26 @@ def money_news(names):
         return by_day([i for i in found[0] if i["s"] not in ("TradingView", "MarketBeat") and not NOT_NEWS.search(fold(i["t"])) and not CLICKBAIT.search(i["t"])
                        and not FILINGS.search(i["t"]) and about(i["t"], symbol, names[symbol]) and rated(i).get("e")], 30, 5)
     return of
+
+
+def of_others(conn, symbols):
+    """{symbol: this week's headlines} of companies nobody follows here, twice a day at most. All Turkish ones in one Google search."""
+    names = {r[0]: r[1] for r in conn.execute("SELECT symbol, name FROM symbols")}
+    turkish = sorted(s for s in symbols if s.endswith(".IS"))
+    jobs = {"others:" + s: (12 * 3600, lambda s=s: us_company(s, names.get(s)), together(10)) for s in symbols if s not in turkish}
+
+    def search(some):
+        found = google("(%s) hisse when:8d" % " OR ".join(s.split(".")[0] for s in some), True)
+        return {s: by_day([i for i in found if i["s"] != "TradingView" and len(set(re.findall(r"\b[A-ZÇĞİÖŞÜ]{4,6}\b", i["t"]))) < 4
+                           and not NOT_NEWS.search(fold(i["t"])) and about(i["t"], s, names.get(s))], 10) for s in some}
+    for n in range(0, len(turkish), 8):
+        some = turkish[n:n + 8]
+        jobs["others:" + ",".join(s.split(".")[0] for s in some)] = (12 * 3600, lambda some=some: search(some))
+    got, _, _ = kept(conn, "others", jobs)
+    out = {}
+    for k, v in got.items():
+        out.update(v if isinstance(v, dict) else {k[7:]: v})
+    return {s: [coloured(rated(i), lambda text, s=s: about(text, s, names.get(s)), names.get(s) or "") for i in items] for s, items in out.items()}
 
 
 def other_ticker(title, symbol):
@@ -533,7 +553,7 @@ BANKS = [("US", "United States", "Federal Reserve", fed_rate), ("TR", "Türkiye"
 
 def economy(conn, force=False):
     """Interest rates and headlines. Each headline: t(itle), u(rl), s(ource), at, k(ind), a(rea: US, TR, EU or W for the world),
-    w (how much it matters), and when they apply m and y (good or bad news, and why), e (what about), o(fficial), n(umber of papers that told it), b(ig news)."""
+    w (how much it matters), and when they apply m and y (from good to bad news, and why), e (what about), o(fficial), n(umber of papers that told it), b(ig news)."""
     jobs = {"feed:" + k: (FEED_TTL, f, together(45, 20)) for k, f in FEEDS.items()}
     jobs.update({"rate:" + area: (RATE_TTL, f) for area, _, _, f in BANKS})
     got, failed, at = kept(conn, "economy", jobs, force)

@@ -3,10 +3,11 @@
 Fixed rules on its words, in English and Turkish; nobody reads the article. Two kinds of signs are looked for:
   - something that moved: what it was (sales, costs, inflation...), and which way. Higher sales are good, higher costs are bad.
   - something that happened: a price target raised, a lawsuit, a trade truce.
-What analysts think counts only when a headline has nothing else to tell. One with signs both ways, a question or a guess ("could",
-"expected") stays without a colour: no colour is better than a wrong one.
+Five levels: 2 good, 1 slightly good, 0 neutral, -1 slightly bad, -2 bad. How strong it is comes from what happened (a recall is worse than
+a delay) and from how far something moved. With signs both ways the stronger side wins by one step; equal ones make it neutral. What
+analysts think counts only when a headline has nothing else to tell. A question or a guess ("could", "expected") says nothing.
 
-tell(title) and tell(title, is_it, name) give (1 or -1, why in a few words) or None. `is_it(text)` says whether a text names the company
+tell(title) and tell(title, is_it, name) give (level, why in a few words), or None when the words don't tell, which is shown as neutral. `is_it(text)` says whether a text names the company
 the headline is listed under, `name` is its full name: what happens to another company in the same headline doesn't count.
 """
 import re
@@ -77,35 +78,42 @@ MOVES = [      # (which way, takes what comes after it ("cuts its outlook", "ris
                 r"dus(tu|uyor|us|usle|uste|usu|urdu|uruldu)|gerile(di|yor|me\w*)|azal(di|iyor|is\w*)|kaybetti|kayip\w*|cakildi|coktu|eri(di|yor)|zayifl(adi|iyor)|yavasl(adi|iyor)|daral(di|iyor)|altina (indi|dustu|geriledi)"),
 ]
 TURKISH_MARKET = re.compile(r"\b(asti|asildi|ustune cikti)\b")          # a level of the index was passed; for a company these words mean anything
+# How far: a percentage near it decides (more than this is a lot), else the word itself
+A_LOT = {"stocks rose": 1.5, "stocks fell": 1.5, "shares rose": 5, "shares fell": 5}
+FAR = re.compile(r"(soar|surg|plung|plummet|crash|skyrocket|tumbl|slump|rocket|sank|sinks?|collaps|firla|cakil|coktu|kanatlan|rekor|zirve|doubl|tripl|" + PLACE + r"[ -](high|low))")
+LITTLE = re.compile(r"(edg|notch|tick|inch|slip|dip|eas)")
+WEIGHTY = {"higher profit", "lower profit", "a better outlook", "a weaker outlook", "a higher dividend", "a lower dividend", "higher interest rates", "lower interest rates", "a better rating", "a lower rating", "higher tariffs"}
+PERCENT = re.compile(r"(?:%\s?|yuzde )(\d+(?:[.,]\d+)?)|(\d+(?:[.,]\d+)?)\s?(?:%|percent)")
 # Said of the company itself ("Nvidia jumps"), only these mean its shares
 OF_SHARES = re.compile(r"(jump|pop|advanc|crash|surg|soar|climb|rall|slid|slip|tumbl|plung|plummet|s[iau]nk|fall|fell|ris|rose|gain|drop|dip|slump|rebound|sell|sold|los|up |down |edg|notch|tick|dus|yuksel|gerile|firla|sicra|kanat|cakil|deger|art|zirve|rekor)")
 
 # ---------------------------------------------------------------- what can happen
-# (1 or -1, why, words). In a company's news it has to be named before it or close behind it
+# (2 good, 1 slightly good, -1 slightly bad, -2 bad; why; words). In a company's news it has to be named before it or close behind it
 HAPPENS = [
-    (1, "beat expectations", r"\b(beats?|topp?(s|ed)|exceed(s|ed)|smash(es|ed)|crush(es|ed)) ((?!its\b|their\b)\S+ ){0,5}(estimates?|expectations?|forecasts?|consensus)|\b(earnings|revenue|profit|sales) beat\b|beklenti\w* (asti|asan|uzerinde)"),
-    (-1, "missed expectations", r"\bmiss(es|ed)? (\S+ ){0,5}(estimates?|expectations?|forecasts?|consensus)|\b(earnings|revenue|profit|sales) miss\b|\bfalls? short|disappoint(s|ed|ing)?\b|beklenti\w* altinda"),
-    (1, "price target raised", r"(\brais\w+|\blift\w*|\bboost\w*|\bhik\w+|\bincreas\w+|\bup(s|ped)) (\S*[^\s,] ){0,6}targets?|targets? (\S+ )?(raised|lifted|hiked|boosted|increased|upped)|hedef fiyat\w* (\S*[^\s,] ){0,6}(yukseltti|yukseltildi|artirdi|artirildi)"),
+    (2, "beat expectations", r"\b(beats?|topp?(s|ed)|exceed(s|ed)|smash(es|ed)|crush(es|ed)) ((?!its\b|their\b)\S+ ){0,5}(estimates?|expectations?|forecasts?|consensus)|\b(earnings|revenue|profit|sales) beat\b|beklenti\w* (asti|asan|uzerinde)"),
+    (-2, "missed expectations", r"\bmiss(es|ed)? (\S+ ){0,5}(estimates?|expectations?|forecasts?|consensus)|\b(earnings|revenue|profit|sales) miss\b|\bfalls? short|disappoint(s|ed|ing)?\b|beklenti\w* altinda"),
+    (1, "price target raised", r"(\brais\w+|\blift\w*|\bboost\w*|\bhik\w+|\bincreas\w+|\bup(s|ped)) (\S*[^\s,] ){0,6}targets?|targets? (?!has |have )(\S+ )?(raised|lifted|hiked|boosted|increased|upped)|hedef fiyat\w* (\S*[^\s,] ){0,6}(yukseltti|yukseltildi|artirdi|artirildi)"),
     (-1, "price target cut", r"(\bcut\w*|\blower\w*|\btrim\w*|\bslash\w*|\breduc\w+) (\S*[^\s,] ){0,6}targets?|targets? (\S+ )?(cut|lowered|trimmed|slashed|reduced)|hedef fiyat\w* (\S*[^\s,] ){0,6}(dusurdu|dusuruldu|indirdi)"),
     (1, "upgraded", r"\bupgraded\b|\brating upgrade|\bupgrade to\b|\bgets (\S+ ){0,4}upgrade\b|\bupgrades (\S+ ){1,5}(stock|shares|to )|\bnot(u|unu|larini) (\S+ ){0,3}(yukseltti|artirdi|yukseltildi)|(focus|conviction) list|\byukari yonlu revize"),
     (-1, "downgraded", r"\bdowngrad(e|es|ed|ing)\b|\bnot(u|unu|larini) (\S+ ){0,3}(dusurdu|indirdi|dusuruldu)|\basagi yonlu revize"),
-    (1, "won a deal", r"\b(win|wins|won|lands?|landed|secures?|secured|bags|awarded) (\S+ ){0,6}(contract|order|deal|tender|approval|rights)s?\b|\b(receives?|received|gets?|got) (\S+ ){0,3}(orders?|approval)\b|ihale\w* (\S+ ){0,2}(kazandi|aldi)|siparis\w* aldi|yeni siparis\w* al"),
+    (2, "won a deal", r"\b(win|wins|won|lands?|landed|secures?|secured|bags|awarded) (\S+ ){0,6}(contract|order|deal|tender|approval|rights)s?\b|\b(receives?|received|gets?|got) (\S+ ){0,3}(orders?|approval)\b|ihale\w* (\S+ ){0,2}(kazandi|aldi)|siparis\w* aldi|yeni siparis\w* al"),
     (1, "relief from a court or regulator", r"\b(legal|court) (relief|victory|win)|\breprieve\b|\bwins? (\S+ ){0,3}(appeal|lawsuit|court|case)\b|lawsuit (\S+ )?(dismissed|dropped|tossed)|davayi kazandi|beraat"),
-    (-1, "trouble with a court or regulator", r"\bsued\b|\blawsuits?\b|\bprobes?\b|\binvestigat(es|ed|ion|ions|ing)\b|\bfined\b|\bfac(es|ing) (\S+ ){0,5}(penalty|fines?|probe|lawsuits?|charges|ban|scrutiny|trial|blow)\b|\bunder scrutiny|\btakes? aim at|"
-         r"\bantitrust\b|\balleg(e|es|ed)\b|\bsubpoena|\bcharged with|\bordered to\b|\bforced to\b|\bunexpected blow|\bdava ac(ti|ildi)|\bceza(si)? (kesti|kesildi|verdi|aldi)|para cezasi|\bsorusturma\b(?! (yok|sona|bitti|kapan))"),
-    (-1, "a cyberattack", r"cyber ?attack|\bhack(ed|ers)\b|data breach|siber saldiri"),
-    (-1, "a recall", r"\brecall(s|ed|ing)\b|geri cagir"),
-    (-1, "a strike or a breakdown", r"\boutages?\b|\bexplosion|\bon strike\b|\bstrike action|\bwalkout|\bgreve? (gitti|basladi|karari)|\byangin\b|\bpatlama\b"),
+    (-2, "trouble with a court or regulator", r"\bsued\b|\blawsuits?\b|\bprobes?\b|\binvestigat(es|ed|ion|ions|ing)\b|\bfined\b|\bfac(es|ing) (\S+ ){0,5}(penalty|fines?|probe|lawsuits?|charges|ban|trial)\b|"
+         r"\bantitrust\b|\bsubpoena|\bcharged with|\bordered to\b|\bforced to\b|\bdava ac(ti|ildi)|\bceza(si)? (kesti|kesildi|verdi|aldi)|para cezasi|\bsorusturma\b(?! (yok|sona|bitti|kapan))"),
+    (-1, "a regulator or court looks into it", r"\bunder scrutiny|\bfac(es|ing) (\S+ ){0,5}(scrutiny|blow)\b|\btakes? aim at|\balleg(e|es|ed)\b|\bunexpected blow"),
+    (-2, "a cyberattack", r"cyber ?attack|\bhack(ed|ers)\b|data breach|siber saldiri"),
+    (-2, "a recall", r"\brecall(s|ed|ing)\b|geri cagir"),
+    (-2, "a strike or a breakdown", r"\boutages?\b|\bexplosion|\bon strike\b|\bstrike action|\bwalkout|\bgreve? (gitti|basladi|karari)|\byangin\b|\bpatlama\b"),
     (-1, "a delay", r"\b(delays?|delayed|postpones?|postponed) (\S+ ){0,3}(10-?[qk]|report|results|launch|production|filing|deliver\w+|plant|project)|ertele(di|ndi)"),
     (-1, "job cuts", r"\blayoffs?\b|\blays? off\b|\bjob cuts?\b|\bcut(s|ting)? (\S+ ){0,4}(jobs|workforce|staff)\b|isten cikar"),
-    (-1, "it may run out of money", r"bankrupt|chapter 11|\bdefaults? on|\bdefaulted|konkordato|\biflas|\btemerru[td]"),
-    (-1, "a warning", r"profit warning|\bwarns? (of|on|about|that) (\S+ ){0,5}(sales|profits?|revenue|earnings|demand|weak\w*|slow\w*|loss\w*)|\bkar uyarisi"),
-    (-1, "a warning", r"\b(warn(s|ed)? of|expects?|sees|faces?|braces for|flags) (\S+ ){1,5}hit\b"),
-    (1, "strong results", r"\b(strong|positive) (\w+ )?(quarter|results|earnings|sales|trial|data)\b"),
-    (-1, "weak results", r"\b(weak|soft|poor|dismal|disastrous) (\w+ )?(quarter|results|earnings|sales)\b|\bearnings (disaster|shock|flop)"),
-    (-1, "a loss", r"\b(posts?|posted|reports?|reported|swings? to|swung to) (\S+ ){0,3}(net |quarterly )?loss\b|\b(cash flow|earnings|profit) (\S+ )?(was|is|turn(s|ed)) negative|zarar(i|ini)? acikla|\bzarar etti|zarara gecti|\bnet zarar(i)? (surdu|artti|buyudu)"),
-    (1, "back to a profit", r"\breturn(s|ed)? to (a )?profit|\bsw[iu]ngs? to (a )?profit|\bkara gecti"),
-    (1, "a record", r"\brecord (\w+ )?(quarter|year|results|revenues?|sales|profits?|earnings|deliveries|orders|backlog)\b|\brekor (ciro|kar|satis|siparis|ihracat|uretim)\b"),
+    (-2, "it may run out of money", r"bankrupt|chapter 11|\bdefaults? on|\bdefaulted|konkordato|\biflas|\btemerru[td]"),
+    (-2, "a warning", r"profit warning|\bwarns? (of|on|about|that) (\S+ ){0,5}(sales|profits?|revenue|earnings|demand|weak\w*|slow\w*|loss\w*)|\bkar uyarisi"),
+    (-2, "a warning", r"\b(warn(s|ed)? of|expects?|sees|faces?|braces for|flags) (\S+ ){1,5}hit\b"),
+    (2, "strong results", r"\b(strong|positive) (\w+ )?(quarter|results|earnings|sales|trial|data)\b"),
+    (-2, "weak results", r"\b(weak|soft|poor|dismal|disastrous) (\w+ )?(quarter|results|earnings|sales)\b|\bearnings (disaster|shock|flop)"),
+    (-2, "a loss", r"\b(posts?|posted|reports?|reported|swings? to|swung to) (\S+ ){0,3}(net |quarterly )?loss\b|\b(cash flow|earnings|profit) (\S+ )?(was|is|turn(s|ed)) negative|zarar(i|ini)? acikla|\bzarar etti|zarara gecti|\bnet zarar(i)? (surdu|artti|buyudu)"),
+    (2, "back to a profit", r"\breturn(s|ed)? to (a )?profit|\bsw[iu]ngs? to (a )?profit|\bkara gecti"),
+    (2, "a record", r"\brecord (\w+ )?(quarter|year|results|revenues?|sales|profits?|earnings|deliveries|orders|backlog)\b|\brekor (ciro|kar|satis|siparis|ihracat|uretim)\b"),
     (1, "higher sales", r"\d% (\w+ )?(revenue|sales) (growth|increase|jump|gain)\b"),
     (1, "higher profit", r"\d% (\w+ )?(profit|earnings) (growth|increase|jump|gain)\b"),
     (-1, "a problem", r"\bfac(es|ing) (\S+ ){0,5}(problems?|risks?|challenges?|headwinds|backlash|pressure|crisis)\b|\b(growing|big|serious|new) (problem|risk|threat)\b|\b(warning|bad news) for\b|\btroubling\b|\bdeteriorat\w+|\bgone wrong\b|\bbacklash\b"),
@@ -115,8 +123,10 @@ HAPPENS = [
 OF_COMPANY = [
     (1, "a new deal", r"^(?!.*satin al).*(\b(dev|yeni) anlasma\b|\b(sozlesme|anlasma)\w* imzalad)"),
     (1, "a dividend payment", r"\btemettu\w* (\S+ ){0,5}(dagit(acak|iyor|ti|ilacak)|odeyecek|odedi|yapti|yapacak|gerceklest\w+)|\bannounces (\w+ )?(quarterly |special |cash )+dividend"),
-    (1, "shares rose", r"\bpozitif (hava|katki|ayris)|\bprimli\b|\btavan (oldu|yapti)|\bhighest (\w+ )?(close|level|price)\b|%\s?\d\S* (yakin |varan )?(prim\b|yukselis|deger kazan)"),
-    (-1, "shares fell", r"\b(lost|loses|losing) (\S+ ){0,3}(half|third|quarter|\d+%) (of )?its (market )?value|\btaban (oldu|yapti)|\blowest (\w+ )?(close|level|price)\b|\b(biggest|worst) (\S+ )?(loser|performer)\b|%\s?\d\S* (yakin |varan )?(kayip|dusus|deger kayb)"),
+    (2, "shares rose", r"\btavan (oldu|yapti)"),
+    (-2, "shares fell", r"\b(lost|loses|losing) (\S+ ){0,3}(half|third|quarter|\d+%) (of )?its (market )?value|\btaban (oldu|yapti)"),
+    (1, "shares rose", r"\bpozitif (hava|katki|ayris)|\bprimli\b|\bhighest (\w+ )?(close|level|price)\b|%\s?\d\S* (yakin |varan )?(prim\b|yukselis|deger kazan)"),
+    (-1, "shares fell", r"\blowest (\w+ )?(close|level|price)\b|\b(biggest|worst) (\S+ )?(loser|performer)\b|%\s?\d\S* (yakin |varan )?(kayip|dusus|deger kayb)"),
     (1, "did better than the market", r"\boutperformance\b|\boutperform(s|ed)\b|\boutpac(es|ed)\b|\b(exceeds|surpasses|beats|laps|tops) (the )?(stock )?market"),
     (-1, "did worse than the market", r"\bunderperform(s|ed)\b|\blag(s|ged) (\S+ )?(market|s&p)"),
     (-1, "having a hard time", r"\bstumbl(e|es|ed)\b|\bstruggl(es|ed|ing)\b|\bunder pressure\b"),
@@ -128,10 +138,10 @@ OPINION = [      # what somebody thinks of its shares
 OF_ECONOMY = [
     (1, "stocks rose", r"\bpozitif acil|\byukselisle (acil|basla|tamamla|kapa)|\bibre yukari|\bbull market\b"),
     (-1, "stocks fell", r"\bnegatif acil|\bdususle (acil|basla|tamamla|kapa)|\bsatis baskisi|\bdeste(k|gi) kirildi|\bbear market\b"),
-    (1, "a trade deal", r"\b(agree|agrees|agreed|extend|extends|extended|sign|signs|signed|reach|reaches|reached|strike|strikes|struck|clinch\w*|extension) (\S+ ){0,4}(trade|tariff) (truce|deal|agreement|pact)|trade (truce|deal) (extension|extended|reached|signed)"),
-    (-1, "a trade dispute", r"\b(slaps?|slapped|impos(es|ed)|threatens?|unveils?|announces?) (\S+ ){0,5}tariffs?\b|\btrade war\b|\btrade (talks|deal|truce) (collapse|break|stall|end)\w*|yeni gumruk vergi"),
-    (1, "lower interest rates", r"\b(cuts?|lowers?|lowered|slash\w*) (\S+ ){0,3}rates?\b|\brate cuts?\b|faiz\w* (\S+ ){0,3}(indirdi|dusurdu)|faiz indirimi"),
-    (-1, "higher interest rates", r"\b(raises?|raised|hikes?|hiked|lifts?|lifted) (\S+ ){0,3}rates?\b|\brate (hike|rise|increase)s?\b|faiz\w* (\S+ ){0,3}(yukseltti|artirdi)|faiz artirimi|faiz artisi"),
+    (2, "a trade deal", r"\b(agree|agrees|agreed|extend|extends|extended|sign|signs|signed|reach|reaches|reached|strike|strikes|struck|clinch\w*|extension) (\S+ ){0,4}(trade|tariff) (truce|deal|agreement|pact)|trade (truce|deal) (extension|extended|reached|signed)"),
+    (-2, "a trade dispute", r"\b(slaps?|slapped|impos(es|ed)|threatens?|unveils?|announces?) (\S+ ){0,5}tariffs?\b|\btrade war\b|\btrade (talks|deal|truce) (collapse|break|stall|end)\w*|yeni gumruk vergi"),
+    (2, "lower interest rates", r"\b(cuts?|lowers?|lowered|slash\w*) (\S+ ){0,3}rates?\b|\brate cuts?\b|faiz\w* (\S+ ){0,3}(indirdi|dusurdu)|faiz indirimi"),
+    (-2, "higher interest rates", r"\b(raises?|raised|hikes?|hiked|lifts?|lifted) (\S+ ){0,3}rates?\b|\brate (hike|rise|increase)s?\b|faiz\w* (\S+ ){0,3}(yukseltti|artirdi)|faiz artirimi|faiz artisi"),
     (-1, "a weak economy", r"\bweakness\b|\bstagnation\b|\beconom\w+ (\S+ ){0,4}disappoint|\bfalls? into recession|resesyona girdi"),
 ]
 
@@ -175,8 +185,17 @@ def things(text, rows):
     return sorted(found)
 
 
+def how_much(clause, start, stop, why):
+    """2 when it moved a lot, 1 when a little."""
+    near = [float((m.group(1) or m.group(2)).replace(",", ".")) for m in PERCENT.finditer(clause) if m.start() < stop + 22 and m.end() > start - 22]
+    if near:
+        return 2 if near[0] >= A_LOT.get(why, 10) else 1
+    word = clause[start:stop]
+    return 1 if LITTLE.match(word) else 2 if FAR.search(word) or why in WEIGHTY or clause[:start].rstrip().endswith(("sert", "buyuk", "sharp")) else 1
+
+
 def moved(clause, rows, us, last, turkish):
-    """What moved in this piece of the headline: [(1 or -1, why)], and the last thing it spoke of.
+    """What moved in this piece of the headline: [(2, 1, -1 or -2, why)], and the last thing it spoke of.
     `us`: where the company is named in it, as (start, end)."""
     out, named = [], things(clause, rows)
     ways = sorted((m.start(), m.end(), way, takes) for way, takes, words in MOVES for m in words.finditer(clause))
@@ -200,16 +219,18 @@ def moved(clause, rows, us, last, turkish):
         if what and what[2][0] == "higher profit" and re.match("sell|sold|rall|plung", clause[start:stop]):      # "after its earnings sell-off"
             continue
         if itself:
-            out.append((way, "shares rose" if way > 0 else "shares fell"))
+            why = "shares rose" if way > 0 else "shares fell"
+            out.append((way * how_much(clause, start, stop, why), why))
         elif what is None and last and CARRIES_ON.fullmatch(clause[:start]):
             what = last
         if not itself and what and what[3]:
-            out.append((way * what[3], what[2][way < 0]))
+            why = what[2][way < 0]
+            out.append((way * what[3] * how_much(clause, start, stop, why), why))
     return out, named[-1] if named else last
 
 
 # These may name the company behind them: "downgrades Apple", "a probe into Tesla". With the others whoever did it comes first
-BEHIND = ("price target raised", "price target cut", "upgraded", "downgraded", "trouble with a court or regulator", "a problem", "analysts are positive", "analysts are negative")
+BEHIND = ("price target raised", "price target cut", "upgraded", "downgraded", "trouble with a court or regulator", "a regulator or court looks into it", "a problem", "analysts are positive", "analysts are negative")
 
 
 def named_in(part, is_it, name=""):
@@ -290,7 +311,12 @@ def tell(title, is_it=None, name=""):
             signs += [(m, why, 1, begin) for m, why in got]
             main_point = main_point or bool(got) and not (ASIDE.search(main) and ASIDE.search(main).start() < begin)
     signs = [s for s in signs if s[2]] or signs
-    if len({s[0] for s in signs}) != 1 or not main_point:          # "impresses everybody even as growth slows": that isn't what it is about
+    good, bad = (max((s for s in signs if s[0] * side > 0), key=lambda s: (s[2] and abs(s[0]), s[2], -s[3]), default=None) for side in (1, -1))
+    if not signs or not main_point:          # "impresses everybody even as growth slows": that isn't what it is about
         return None
-    m, why, *_ = max(signs, key=lambda s: (s[2], -s[3]))          # what happened says more than what moved; the first of them
-    return m, why
+    if good and bad:
+        left = good[0] + bad[0]
+        return (0, "good and bad at once") if not left else (1, good[1]) if left > 0 else (-1, bad[1])
+    # The strongest sign gives the level; what happened says more about why than what moved, and the first of them more than the others
+    level = (good or bad)[0]
+    return level, max(signs, key=lambda s: (s[2], abs(s[0]), -s[3]))[1]

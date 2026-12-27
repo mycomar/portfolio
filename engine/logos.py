@@ -152,11 +152,12 @@ def _write(w, h, n, rows):
             part(b"IDAT", zlib.compress(bytes(packed), 9)) + part(b"IEND", b""))
 
 
-def logos(conn, download=True):
-    """{symbol: picture, or None when it has no logo} for everything held or watched.
+def logos(conn, download=True, more=()):
+    """{symbol: picture, or None when it has no logo} for everything held or watched, and for `more`.
 
     One that couldn't be reached is left out, and tried again the next time."""
     symbols = [r[0] for r in conn.execute("SELECT symbol FROM transactions UNION SELECT symbol FROM watchlist")]
+    symbols += [s for s in more if s not in symbols]
     saved = {r[0]: (r[1], r[2]) for r in conn.execute("SELECT symbol, image, fetched_at FROM logos")}
     now = int(time.time())
     names = {r[0]: r[1] for r in conn.execute("SELECT symbol, name FROM symbols")}

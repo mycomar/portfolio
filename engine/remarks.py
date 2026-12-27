@@ -275,7 +275,15 @@ def profit_trend(f, inflation=None):
     return "up" if p > 1.1 else "far down" if p < 0.6 else "down" if p < 0.9 else ""
 
 
+def short_name(name):
+    """"NVIDIA Corporation" -> "NVIDIA", like shortName() on the pages."""
+    name = re.sub(r",?\s+(Inc|Incorporated|Corp|Corporation|Ltd|Limited|PLC|N\.V|S\.A)\.?$", "", name or "", flags=re.I)
+    name = re.sub(r"\s+(Anonim\s+([SŞ]irketi|Ortakl[iı][gğ][iı])|(T\.\s?)?A\.\s?[SŞOÖ]\.?)$", "", name, flags=re.I)
+    return re.sub(r"^The\s+(.+)\s+Company$", r"\1", re.sub(r"\s+Sanayi(i)?(\s+ve\s+Ticaret)?$", "", name, flags=re.I))
+
+
 def in_short(f, remarks, trend=None):
+    """What goes well, what doesn't, and one or two sentences with both."""
     say = dict(SHORT)
     lira = f["currency"] == "TRY"
     if f["bank"]:
@@ -313,7 +321,7 @@ def in_short(f, remarks, trend=None):
     chip = by.get("price", {}).get("chip")
     if chip and chip != "No profit":
         out.append("compared with its profit, its price is %s." % {"L": "lower than usual", "H": "higher than usual", "A": "about as usual"}[chip[0]])
-    return " ".join(t[0].upper() + t[1:] for t in out)
+    return good, watch, " ".join(t[0].upper() + t[1:] for t in out)
 
 
 def verdict(f, remarks, trend):
@@ -336,4 +344,5 @@ def about(name, f, inflation=None):
             [growth_remark(f, inflation), margin_remark(f), debt_remark(f, name), cash_remark(f), dividend_remark(f)]
     found = [r for r in found if r]
     trend = profit_trend(f, inflation)
-    return {"remarks": found, "short": in_short(f, found, trend), "verdict": verdict(f, found, trend)}
+    good, bad, short = in_short(f, found, trend)
+    return {"remarks": found, "short": short, "good": good, "bad": bad, "verdict": verdict(f, found, trend)}

@@ -22,6 +22,7 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 import edits
 import financials
+import ideas
 import logos
 import market
 import news
@@ -138,6 +139,11 @@ def fetch_everything(conn):
     return md.warnings
 
 
+def new_version():
+    """Does this run follow a change of the app itself? Nobody waits for that one, so it may take a few minutes and read everything."""
+    return os.environ.get("GITHUB_EVENT_NAME") == "push"
+
+
 def read_news(conn):
     """News, company figures, interest rates and markets, in the form the pages ask for. A part that can't be read is left out:
     the phone still gets its prices."""
@@ -154,7 +160,7 @@ def read_news(conn):
 
     out = {}
     for name, read in (("news", about_companies), ("economy", lambda: news.economy(conn)), ("financials", figures),
-                       ("markets", lambda: portfolio.markets(conn, force=True))):
+                       ("markets", lambda: portfolio.markets(conn, force=True)), ("ideas", lambda: ideas.look(conn, budget=200 if new_version() else 24))):
         try:
             part = read()
             json.dumps(part, allow_nan=False)        # something unreadable in it would stop the whole file
@@ -231,7 +237,7 @@ def run(out, prev):
     except Exception:
         print("::warning::The PORTFOLIO secret isn't complete. Copy the holdings again in the Mac app.")
         return
-    if os.environ.get("GITHUB_EVENT_NAME") == "push":     # a new version of the app
+    if new_version():
         check_prices()
     key = data["key"]
     waiting = []
@@ -264,8 +270,9 @@ def run(out, prev):
         if held and not fresh:
             print("::warning::No prices could be fetched this time. The phone keeps the last ones.")
             return
-        pictures = logos.logos(conn)        # inside the encrypted file, so the phone never asks anyone for them
         about = read_news(conn)
+        shown = [r["symbol"] for k in ("look", "wait", "watch") for r in about.get("ideas", {}).get(k, [])]
+        pictures = logos.logos(conn, more=shown)        # inside the encrypted file, so the phone never asks anyone for them
         freeze()
         snap = dict(snapshot(conn, warnings), **about)
         snap["logos"] = pictures
@@ -284,7 +291,7 @@ def run(out, prev):
         except Exception:
             pass                            # tried again on the next run
     print("Updated.")
-    if os.environ.get("GITHUB_EVENT_NAME") == "push":
+    if new_version():
         check_news()
 
 

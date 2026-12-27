@@ -5,7 +5,7 @@
    Loaded before app.js, whose helpers it uses once the page runs. Everything here is public, so hiding amounts changes nothing. */
 
 const NEWS_TABS = [['companies', 'Companies'], ['financials', 'Financials'], ['economy', 'Economy'], ['markets', 'Markets']];
-const NEWS_NEEDS = { companies: ['news', 'financials'], financials: ['financials'], economy: ['economy'], markets: ['markets', 'economy'] };
+const NEWS_NEEDS = { companies: ['news', 'financials'], financials: ['financials'], economy: ['economy'], markets: ['markets', 'economy', 'week'] };
 const topics = () => [['big', 'Big news'], ['rates', PHONE ? 'Rates' : 'Interest rates'], ['rules', 'Rules'], ['economy', 'Economy']];
 const PAGE = 6;                        // financial headlines on a stock's page before "Show more"
 const newsData = {}, newsError = {};   // the last answer, and what went wrong, for each of the four
@@ -281,6 +281,18 @@ function economyPart() {
 }
 
 /* ---------- markets */
+const levelChip = m => { const [cls, text] = levelOf(m); return `<b class="level ${cls}">${text}</b>`; };
+// The past seven days in a few sentences (ideas.py): the US, Türkiye and the user's own companies
+function weekPart() {
+  const w = newsData.week;
+  if (!w || w.later) return w || newsError.week ? '' : waiting('Looking at the past week…');
+  const dayMonth = iso => parseISO(iso).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+  const rows = [...w.markets, ...(w.mine ? [{ ...w.mine, name: 'Your stocks' }] : [])].filter(r => r.text);
+  return !rows.length ? '' : `<div class="card"><div class="card-head"><h2>The past week</h2><div class="week-dates">${dayMonth(w.start)} to ${dayMonth(w.end)}</div></div>
+    <div class="week">${rows.map(r => `<section class="week-row"><h3>${esc(r.name)} ${levelChip(r.level)}</h3><p>${esc(r.text)}</p>
+      ${r.main ? `<div class="stories">${story(r.main, '')}</div>` : ''}</section>`).join('')}</div>
+  </div>`;
+}
 function marketsPart() {
   const wait = missing('markets', 'Getting the markets…');
   if (wait) return wait;
@@ -294,7 +306,7 @@ function marketsPart() {
   const now = i => (i.price == null ? '—' : i.points ? i.price.toFixed(2) + '%' : i.currency ? price(i.price, i.currency)
     : i.price < 100 ? i.price.toFixed(i.price < 10 ? 4 : 2) : num(Math.round(i.price)));
   const news = newsData.economy && !newsData.economy.later ? newsData.economy.items.filter(i => i.k === 'markets') : [];
-  return `<div class="card">
+  return `${weekPart()}<div class="card">
       <div class="card-head"><h2>Markets</h2></div>
       <div class="table-wrap"><table class="data" id="marketTable">
         <thead><tr><th class="l">Name</th><th>Now</th><th>Today</th><th>Week</th><th>Month</th><th>This year</th></tr></thead>

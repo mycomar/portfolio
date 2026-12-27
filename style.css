@@ -722,7 +722,7 @@ table.entry tr.bad input { border-color: var(--down); }
   .band .row > .row-bar { height: 10px; }
 }
 
-/* ============================================================ the weekly look, on the Watchlist page */
+/* ============================================================ companies that stand out (Watchlist), and the past week (News, Markets) */
 #lookPart > .card { margin-top: 16px; }
 .level { display: inline-block; padding: 2px 10px; border-radius: 999px; font: 650 12.5px/1.5 var(--font); white-space: nowrap; background: var(--surface-3); color: var(--ink-2); vertical-align: middle; }
 .level.good { background: var(--up-wash); color: var(--up); }

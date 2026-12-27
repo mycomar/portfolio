@@ -1,5 +1,5 @@
 'use strict';
-/* The weekly look on the Watchlist page: how the past week went, and which companies stand out by the fixed rules of ideas.py.
+/* The companies that stand out by the fixed rules of ideas.py, on the Watchlist page.
    It shows what speaks for each and what against it; it never says what to buy. Loaded before app.js, whose helpers it uses. */
 
 const SHORT_LISTS = { wait: 'Wait', watch: 'Warnings' };          // three names have to fit next to each other on the phone
@@ -28,18 +28,6 @@ async function loadLook() {
   lookComing = false;
 }
 
-const levelChip = m => { const [cls, text] = levelOf(m); return `<b class="level ${cls}">${text}</b>`; };
-const dayMonth = iso => parseISO(iso).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
-
-function weekPart() {
-  const w = lookData.week, rows = [...w.markets, ...(w.mine ? [{ ...w.mine, name: 'Your companies' }] : [])].filter(r => r.text);
-  if (!rows.length) return '';
-  return `<div class="card"><div class="card-head"><h2>The past week</h2><div class="week-dates">${dayMonth(w.start)} to ${dayMonth(w.end)}</div></div>
-    <div class="week">${rows.map(r => `<section class="week-row"><h3>${esc(r.name)} ${levelChip(r.level)}</h3><p>${esc(r.text)}</p>
-      ${r.main ? `<div class="stories">${story(r.main, '')}</div>` : ''}</section>`).join('')}</div>
-  </div>`;
-}
-
 function idea(r, kind) {
   const list = (items, cls, sign) => items.map(t => `<li class="${cls}"><svg class="i" aria-hidden="true"><use href="#${sign}"/></svg>${esc(t)}</li>`).join('');
   const move = ([k, name]) => `<div><div class="label">${name}</div><div class="v ${tone(r.moves[k])}">${r.moves[k] == null ? '—' : pct(r.moves[k], { dp: 1 })}</div></div>`;
@@ -61,12 +49,11 @@ function idea(r, kind) {
 
 function renderLook() {
   const el = $('#lookPart');
-  if (!lookData) { el.innerHTML = lookError ? waiting(`The weekly look couldn’t be read right now. ${lookError}`) : waiting('Looking at the past week…'); return; }
-  if (lookData.later) { el.innerHTML = waiting('The weekly look comes with the next price update.'); return; }
+  if (!lookData) { el.innerHTML = lookError ? waiting(`The companies couldn’t be read right now. ${lookError}`) : waiting('Looking through the companies…'); return; }
+  if (lookData.later) { el.innerHTML = waiting('The companies that stand out come with the next price update.'); return; }
   const kind = LISTS.some(l => l[0] === state.list) ? state.list : 'look', [, , means] = LISTS.find(l => l[0] === kind);
   const rows = lookData[kind], part = (name, tr) => { const list = rows.filter(r => isTR(r.symbol) === tr); return list.length ? `<h3 class="idea-market">${name}</h3>${list.map(r => idea(r, kind)).join('')}` : ''; };
-  el.innerHTML = `${weekPart()}
-    <div class="card"><div class="card-head"><h2>Companies that stand out</h2></div>
+  el.innerHTML = `<div class="card"><div class="card-head"><h2>Companies that stand out</h2></div>
       <div class="seg" id="lookSeg" role="group" aria-label="List">${LISTS.map(([k, name]) => `<button type="button" data-list="${k}" class="${k === kind ? 'active' : ''}" aria-pressed="${k === kind}">${(PHONE && SHORT_LISTS[k]) || name} <span class="count">${lookData[k].length}</span></button>`).join('')}</div>
       <p class="list-means">${means}</p>
       ${lookData.left ? `<div class="look-left" role="status"><span>${PHONE ? 'More companies come with the next updates' : 'Reading the figures'}: ${lookData.all - lookData.left} of ${lookData.all}</span><i><i style="width:${((1 - lookData.left / lookData.all) * 100).toFixed(0)}%"></i></i></div>` : ''}
